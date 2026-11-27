@@ -3,7 +3,14 @@ import {syntheticAgentArtsOptions} from '../../../tests/helpers/synthetic-agenta
 const createSyntheticAgentArtsRuntimeApplication=options=>createAgentArtsRuntimeApplication(syntheticAgentArtsOptions(options));
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {webcrypto} from 'node:crypto';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {openConversationMemory} from '@personal-agent/conversation-memory';
 import {compactConversationContext,segmentConversationContext} from '../dist/application/context-compaction.js';
+import {buildStructuredSummary} from '../dist/application/structured-context-summary.js';
+import {createContextSummaryPersistence} from '../dist/application/context-summary-persistence.js';
 import {Client} from '@personal-agent/client';
 import {createRuntimeApplication,createAgentArtsRuntimeApplication,createRuntimeSubagentDispatchTool,
   CONTEXT_COMPACTION_CHECKPOINT} from '../dist/application.js';
@@ -94,6 +101,54 @@ test('Synthetic compaction preserves the exact tail, segments only history, and 
   assert.equal(f.saved.value.segments.length,2);result.assertCurrent();
   result.receipt.sourceTasks[0].messagesDigest='detached';
   assert.notEqual(f.saved.value.sourceTasks[0].messagesDigest,'detached');
+});
+
+test('structured compaction restores verified segments after store restart without a new model send',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'pa-structured-compaction-'));
+  const path=join(dir,'context-memory.sqlite');
+  const key=await webcrypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  const parameters=(namespace,purpose,iv)=>({name:'AES-GCM',iv,additionalData:Buffer.from(JSON.stringify([namespace,purpose]))});
+  const cipher={
+    async encrypt({namespace,purpose,plaintext}){
+      const iv=webcrypto.getRandomValues(new Uint8Array(12));
+      const encrypted=await webcrypto.subtle.encrypt(parameters(namespace,purpose,iv),key,plaintext);
+      return Buffer.concat([iv,Buffer.from(encrypted)]);
+    },
+    async decrypt({namespace,purpose,ciphertext}){
+      const bytes=await webcrypto.subtle.decrypt(parameters(namespace,purpose,ciphertext.subarray(0,12)),key,ciphertext.subarray(12));
+      return new Uint8Array(bytes);
+    }
+  };
+  let store=openConversationMemory({path,namespace:'fixture',cipher});
+  t.after(()=>{store?.close();rmSync(dir,{recursive:true,force:true});});
+  let source,modelCalls=0;
+  const f=fixture({summaryFormat:'structured-v2',force:true,summarize:async request=>{
+    request.assertBeforeSend();modelCalls++;
+    return JSON.stringify(buildStructuredSummary('{"goalClaim":null,"order":[0]}',[{
+      section:'decisions',messageIndex:0,quote:'Synthetic source'
+    }],request.segment.messages));
+  }});
+  Object.assign(f.policy,{maxSummaryCharacters:1200,maxCharacters:10000,triggerCharacters:8000,targetCharacters:4000});
+  const persistence=()=>createContextSummaryPersistence({store,readSource:(_scope,identity)=>{
+    if(!source)source=store.writer.bindSource({...identity,expectedGeneration:0,indexedAtMs:1});
+    return source;
+  }});
+  const initial=await compactConversationContext({...f.options,persistence:persistence()});
+  assert.equal(initial.state,'compacted');
+  assert.equal(initial.receipt.summaryFormat,'structured-v2');
+  const calls=modelCalls;
+  assert.ok(calls>0);
+  store.close();
+  store=undefined;
+  store=openConversationMemory({path,namespace:'fixture',cipher});
+  const restored=await compactConversationContext({...f.options,persistence:persistence()});
+  assert.equal(modelCalls,calls);
+  assert.deepEqual(restored.messages,initial.messages);
+  assert.deepEqual(restored.receipt,initial.receipt);
+  store.writer.invalidateSource(source,'withdrawn',2);
+  assert.throws(()=>restored.assertCurrent(),{code:'REVISION_CONFLICT'});
+  await assert.rejects(compactConversationContext({...f.options,persistence:persistence()}),/source changed/);
+  assert.equal(modelCalls,calls);
 });
 
 test('Synthetic pass leaves a small history unchanged without summarization or a checkpoint',async()=>{
