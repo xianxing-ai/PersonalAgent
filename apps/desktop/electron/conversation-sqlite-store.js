@@ -397,6 +397,15 @@ export class ConversationSqliteStore {
     try{found=readBytes(this.file);}catch{this.frozen=true;throw Error('conversation marker unreadable; writes frozen');}
     if(!found.equals(this.markerBytes)){this.frozen=true;throw Error('conversation marker changed; writes frozen');}
   }
+  messageVersion(ids){
+    this.assertWritable();
+    const rows=this.db.prepare("SELECT record_id,revision,value FROM records WHERE kind='messages' AND record_id IN (SELECT value FROM json_each(?)) ORDER BY record_id")
+      .all(JSON.stringify(ids));
+    if(rows.length!==ids.length||meta(this.db,'stateRevision')!==String(this.stateRevision)
+      ||rows.some(row=>sha(row.value)!==this.rowHashes.get('messages\0'+row.record_id)))
+      throw Error('Conversation history changed; reopen required');
+    return sha(JSON.stringify([this.marker.generation,rows.map(row=>[row.record_id,row.revision])]));
+  }
   commit(changes,{fault}={}){
     this.assertWritable();
     if(!Array.isArray(changes)||!changes.length)throw Error('conversation write changes missing');

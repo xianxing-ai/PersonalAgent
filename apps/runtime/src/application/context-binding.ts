@@ -25,6 +25,7 @@ export interface CompiledContextInput {
   readonly messages: readonly {id:string;role:string;content:string;taskId?:string}[];
   readonly privateBinding?: unknown;
   readonly compactionReceipt?: unknown;
+  readonly resolvedMemoryDigest?:string;
   readonly sourceMap?:ReturnType<typeof bindF27ContextSourceMap>;
 }
 
@@ -78,6 +79,7 @@ export function bindCompiledContext(input: CompiledContextInput, budget?: Coordi
         .map(message=>digest(JSON.stringify([message.id,message.taskId??null])))},
     ...(input.privateBinding === undefined ? {} : {privateBindingDigest:digest(JSON.stringify(input.privateBinding))}),
     ...(input.compactionReceipt === undefined ? {} : {compactionReceiptDigest:digest(JSON.stringify(input.compactionReceipt))}),
+    ...(input.resolvedMemoryDigest===undefined?{}:{resolvedMemoryDigest:input.resolvedMemoryDigest}),
     ...(input.sourceMap===undefined?{}:{sourceMap:structuredClone(input.sourceMap)}),
     budget:measureCompiledGoal(input.compiledGoal,budget)};
 }

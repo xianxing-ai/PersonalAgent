@@ -1388,12 +1388,11 @@ export class AgentArtsCloudAgentPort implements CloudAgentPort {
     } finally { combined.dispose(); }
   }
 
-  async invoke(request: CoordinationRequest): Promise<CoordinationResult> {
-    if (this.closed) throw new ProtocolError('UNSUPPORTED_CAPABILITY', 'AgentArts transport is closed');
+  private compileRequest(request: CoordinationRequest) {
     const selectedContext = this.continuationContext ?? this.taskContinuationContext?.(request.taskId);
     if (selectedContext !== undefined && selectedContext !== 'goal') invalid('AgentArts task continuation selection is invalid');
-    const {taskId, revision, executionEpoch, goal, deadline, deadlineMs, signal, continuation, priorContinuations, availableTools, textOnly,executionModel} =
-      validateRequest(request, this.responseMode, this.initialRequestMode, selectedContext);
+    const validated=validateRequest(request, this.responseMode, this.initialRequestMode, selectedContext);
+    const {executionEpoch,goal,continuation,priorContinuations,availableTools,textOnly,executionModel}=validated;
     if (continuation !== undefined && this.beforeSend === undefined) {
       throw new ProtocolError('UNAUTHORIZED', 'AgentArts continuation export guard is unavailable');
     }
@@ -1419,6 +1418,20 @@ export class AgentArtsCloudAgentPort implements CloudAgentPort {
     const body = JSON.stringify(this.workflowGoalInput === undefined ? {query} : {inputs: {[this.workflowGoalInput]: query}});
     if(Buffer.byteLength(body)>MAX_AGENTARTS_TRANSPORT_BYTES)
       invalid(`AgentArts JSON request exceeds ${MAX_AGENTARTS_TRANSPORT_BYTES} UTF-8 bytes; compact or reduce the context`);
+    return {validated, selectedContext, query, body};
+  }
+
+  /** Counts the real visible body. The model input assembled inside AgentArts remains unmeasured. */
+  measureVisibleRequest(request: CoordinationRequest) {
+    const {body}=this.compileRequest(request);
+    return {scope:'visible_transport_request' as const,state:'unmeasured' as const,
+      characterCount:body.length,utf8Bytes:Buffer.byteLength(body)};
+  }
+
+  async invoke(request: CoordinationRequest): Promise<CoordinationResult> {
+    if (this.closed) throw new ProtocolError('UNSUPPORTED_CAPABILITY', 'AgentArts transport is closed');
+    const {validated, selectedContext, query, body}=this.compileRequest(request);
+    const {taskId,revision,executionEpoch,goal,deadline,deadlineMs,signal,continuation,priorContinuations,availableTools,textOnly,executionModel}=validated;
     const combined = makeCombinedSignal(signal, deadlineMs);
     const sendRequest: CoordinationRequest = Object.freeze({
       taskId, revision, goal, deadline, signal: combined.signal,

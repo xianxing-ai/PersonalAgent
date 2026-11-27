@@ -26,6 +26,7 @@ export function createDesktopObsidianPairing({source, createPairingHost, ui, use
   const invalidate = () => {epoch.abort(); epoch = new AbortController(); attempt?.abort(); host.revoke();};
   const selected = () => mode === 'plugin' ? host.source : source;
   const effectiveSource = {
+    requireCurrentPublicCitations: true,
     snapshot: () => selected().snapshot(),
     acquire(expected, signal) {
       if (closed) throw Error('知识桥接已关闭');
