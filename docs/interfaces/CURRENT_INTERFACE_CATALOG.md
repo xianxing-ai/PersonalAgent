@@ -11,6 +11,8 @@ Competition 设置页通过受信主窗口操作 `memory.history.search` 检索�
 ## Context V2 本地词法检索（provisional）
 
 `ConversationEpisodeIndex` 支持增量 BM25 以及按会话、任务和时间筛选。
+受信宿主可以为本地主助手显式注入本地向量端口，按模型版本和维度融合排序。
+查询受取消、截止时间和单索引并发上限约束。Desktop 设置现已接入关键词路径。
 Runtime 提供会话和 Knowledge 引用适配器，限定本地主助手并在使用前复核原始引用。
 Desktop 的本机消费入口见上节，合成检索结果不扩大既有出机许可。
 

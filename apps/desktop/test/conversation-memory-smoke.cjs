@@ -17,10 +17,25 @@ const {closeDesktop,trackOwnedDesktop}=require('../../../tests/manual/agentarts/
   const panel='desktop-panel',workspace='desktop-workspace',archive='desktop-panel:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
   const session=(id,surface,title,archived)=>({id,surface,title,archived,createdAt:stamp,draft:''});
   const message=(id,conversationId,text)=>({id,conversationId,text,sessionId:'fixture',role:'user',createdAt:stamp,surface:'panel'});
-  writeFileSync(join(userData,'conversations.json'),JSON.stringify({version:4,turns:[],preferences:[],
-    sessions:[session(panel,'panel','当前会话',false),session(workspace,'workspace','工作台',false),
-      session(archive,'panel','归档研发',true)],
-    activeSessions:{panel,workspace},messages:[message('m1',panel,'SQLite 当前笔记'),message('m2',archive,'SQLite 旧会话 <img>')]}));
+  const baseline=process.env.PA_CONTEXT_MEMORY_BENCHMARK==='1';
+  const sessions=[session(panel,'panel','当前会话',false),session(workspace,'workspace','工作台',false),
+    session(archive,'panel','归档研发',true)];
+  const messages=[message('m1',panel,'SQLite 当前笔记'),message('m2',archive,'SQLite 旧会话 <img>')];
+  if(baseline)for(let i=0;i<100;i++){
+    const id='desktop-panel:aaaaaaaa-aaaa-4aaa-8aaa-'+String(i).padStart(12,'0');
+    sessions.push(session(id,'panel','基准会话 '+i,true));
+    for(let j=0;j<100;j++){
+      messages.push(message('load-'+(i*100+j),id,'记录 loaditem'+(i*100+j)+' 合成会话历史内容'));
+    }
+  }
+  const historyFile=join(userData,'conversations.json');
+  writeFileSync(historyFile,JSON.stringify({version:4,turns:[],preferences:[],sessions,activeSessions:{panel,workspace},messages}));
+  if(baseline){
+    const {Conversations}=await import('../electron/conversations.js');
+    const original=new Conversations(historyFile);
+    try {original.addLiveMessage(message('extra',panel,'用于触发会话库迁移的独立消息'));}
+    finally {original.close();}
+  }
   const env=Object.fromEntries(['SystemRoot','WINDIR','TEMP','TMP','USERPROFILE','HOMEDRIVE','HOMEPATH',
     'APPDATA','LOCALAPPDATA','PATH','COMSPEC'].filter(key=>process.env[key]).map(key=>[key,process.env[key]]));
   Object.assign(env,{PA_RUNTIME_PROFILE:'huawei_ict_agentarts',PA_DESKTOP_TEST_USER_DATA:userData,
@@ -43,11 +58,41 @@ const {closeDesktop,trackOwnedDesktop}=require('../../../tests/manual/agentarts/
     assert.equal((await panelPage.evaluate(()=>window.desktop.invoke('admin.open',{page:'memory'}))).ok,true);
     const admin=await opening;
     await admin.waitForURL(/mode=admin/);
+    const nav=admin.locator('.side [data-page="memory"]');
+    if(await nav.getAttribute('aria-current')!=='page')await nav.click();
+    if(baseline){
+      const metrics=await admin.evaluate(async count=>{
+        const form=document.querySelector('[data-history-search]');
+        const button=form.querySelector('button');
+        const results=document.querySelector('[data-history-results]');
+        async function measure(text,expected){
+          form.elements.query.value=text;
+          const start=performance.now();
+          await new Promise((resolve,reject)=>{
+            const timeout=setTimeout(()=>{observer.disconnect();reject(Error('History render timed out'));},30000);
+            const observer=new MutationObserver(()=>{
+              if(button.disabled)return;
+              observer.disconnect();clearTimeout(timeout);resolve();
+            });
+            observer.observe(button,{attributes:true,attributeFilter:['disabled']});
+            form.requestSubmit();
+          });
+          const elapsed=performance.now()-start;
+          if(results.children.length!==expected||!results.textContent.includes(text))throw Error('Unexpected history results for '+text);
+          return elapsed;
+        }
+        const coldMs=await measure('loaditem0',1);
+        const warm=[];
+        for(let i=0;i<count;i++)warm.push(await measure(i%5===0?'记录':'loaditem'+((i*47)%10000),i%5===0?10:1));
+        warm.sort((a,b)=>a-b);
+        const percentile=p=>Math.round(warm[Math.ceil(warm.length*p)-1]*100)/100;
+        return {coldMs:Math.round(coldMs*100)/100,p50Ms:percentile(.5),p95Ms:percentile(.95),p99Ms:percentile(.99)};
+      },200);
+      console.log(JSON.stringify({path:'Desktop form through IPC to rendered results',documents:messages.length+1,queries:200,...metrics}));
+    }
     const recall=await admin.evaluate(()=>window.desktop.invoke('memory.history.search',{query:'SQLite'}));
     assert.equal(recall.ok,true,recall.error);
     assert.equal(recall.value.hits.length,2);
-    const nav=admin.locator('.side [data-page="memory"]');
-    if(await nav.getAttribute('aria-current')!=='page')await nav.click();
     await admin.getByRole('textbox',{name:'会话历史关键词'}).fill('SQLite');
     await admin.getByRole('button',{name:'检索会话'}).click();
     await admin.getByText('SQLite 旧会话 <img>',{exact:true}).waitFor();
