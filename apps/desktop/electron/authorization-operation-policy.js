@@ -34,8 +34,7 @@ const ordinaryExternalTools=new Set(['calendar.create','calendar.update','calend
 const desktopWrites=new Set(['activate','click','type','set_value','invoke','select','focus','scroll','move','drag','shortcut','press']
   .map(name=>'computer.desktop.'+name));
 const credentialField=/(?:password|passwd|secret|token|credential|api[_-]?key|authorization|private[_-]?key|access[_-]?key)/iu;
-const genericTokenField=/token/iu;
-const explicitCredentialField=/(?:password|passwd|secret|credential|api[_-]?key|authorization|private[_-]?key|access[_-]?key|(?:access|refresh|auth|bearer|id|csrf|xsrf|session|security|client|oauth2?|personal|api|jwt|secret)[_-]?token|token[_-]?(?:secret|value|key|hash|string))/iu;
+const tokenQuotaField=/^(?:(?:min|max)(?:input|output)?tokens|token(?:budget|limit|count))$/iu;
 const secretText=/(?:-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|\bsk-[A-Za-z0-9_-]{16,}|\bBearer\s+[A-Za-z0-9_.~+/-]{8,}|(?:password|passwd|api[_ -]?key|secret[_ -]?key|access[_ -]?token|密码|口令|验证码)\s*[:=]\s*["']?[^\s"',;}]{3,})/iu;
 function classifyCredentialHint(hint) {
   if(/-----BEGIN|private|私钥/iu.test(hint))return '私钥';
@@ -74,7 +73,7 @@ function resolveItemSchema(schema) {
 }
 function isTrustedNumericQuotaField(name,value,propSchema) {
   if(!propSchema||typeof propSchema!=='object')return false;
-  if(explicitCredentialField.test(name)||!genericTokenField.test(name))return false;
+  if(!tokenQuotaField.test(name.replace(/[_-]/gu,'')))return false;
   if(!isNumericSchemaOnly(propSchema))return false;
   const types=Array.isArray(propSchema.type)?propSchema.type:[propSchema.type];
   if(typeof value!=='number'||!Number.isFinite(value)||value<0)return false;

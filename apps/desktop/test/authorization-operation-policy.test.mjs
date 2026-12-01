@@ -85,6 +85,8 @@ test('#729 schema-declared non-negative numeric quota token fields are allowed w
     source('vendor.generate',['vendor:write'],{prompt:'hello',maxTokens:1.5},{sideEffect:'external_write',inputSchema:quotaSchema}),
     source('vendor.generate',['vendor:write'],{prompt:'hello',securityToken:512},
       {sideEffect:'external_write',inputSchema:{type:'object',properties:{prompt:{type:'string'},securityToken:{type:'integer'}}}}),
+    source('vendor.generate',['vendor:write'],{prompt:'hello',loginToken:512},
+      {sideEffect:'external_write',inputSchema:{type:'object',properties:{prompt:{type:'string'},loginToken:{type:'integer'}}}}),
   ]){
     assert.ok(detectSecretsInArguments(bad,{requireValidArgs:true}),`expected secret detection for ${JSON.stringify(bad.arguments)}`);
     assert.throws(()=>operationContentConfirmation(bad),{code:'UNAUTHORIZED'});
