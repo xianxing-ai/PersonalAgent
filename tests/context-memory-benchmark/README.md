@@ -43,3 +43,15 @@ Windows x64，Intel Core i7-14650HX，Node.js 24.15.0。10,000 条内存词法�
 Desktop 在包含 10,003 条记录的本地会话库中，首次查询为 455.3 ms。200 次预热查询到界面结果
 更新的 p50/p95/p99 为 1.6/6.9/10.0 ms，达到本机 10k 预热门槛。首次查询只测了一次。
 默认冒烟和万条数据冒烟均验证了归档结果、普通窗口拒绝直接检索及 HTML 转义。
+
+## 2026-12-01 真实本地模型复验
+
+安装 `embeddinggemma:300m` 后运行 `node tests/context-memory-benchmark/quality.mjs --ollama`。
+测试将同一套合成中英文数据提交给固定回环地址的 Ollama。程序从本机模型列表取得模型摘要，
+按模型卡的检索提示生成文档和查询向量。Desktop 管理界面的查询仍走关键词路径。
+[模型版本](https://ollama.com/library/embeddinggemma%3A300m) · [检索提示](https://ai.google.dev/gemma/docs/embeddinggemma/model_card)
+
+Ollama 0.34.0，模型摘要 `85462619ee721b466c5927d109d4cb765861907d5417b9109caebc4e614679f1`，
+维度 768。200 条固定查询的首位命中为 183/200，Recall@5 为 99.0%，返回条目准确率为 19.8%，
+混合检索 p95 为 75.12 ms。查询与隐私边界核对合计触发 201 次本地向量调用，全部在等待限额内完成。
+这套题每题只标注一条正确记录。实际用户数据的准确率与 100k 规模尚未验收。

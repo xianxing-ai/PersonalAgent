@@ -17,7 +17,17 @@ const aliases = [
 ];
 const feature = new Map(aliases.flatMap((words, index) => words.map(word => [word,index])));
 // This deterministic local provider uses text features. It never reads case IDs or relevance judgments.
-const modelRef = 'synthetic-multilingual-features:v1';
+const useOllama=process.argv.includes('--ollama');
+const model='embeddinggemma:300m';
+const endpoint='http://127.0.0.1:11434';
+async function localFetch(path,options={}) {
+  const response=await fetch(endpoint+path,{...options,redirect:'error'});
+  if(!response.ok)throw Error('Local Ollama HTTP '+response.status);
+  return response.json();
+}
+const installed=useOllama?(await localFetch('/api/tags',{signal:AbortSignal.timeout(5000)})).models.find(item=>item.name===model):undefined;
+if(useOllama&&!/^[a-f0-9]{64}$/.test(installed?.digest??''))throw Error('Install the exact local benchmark model first');
+const modelRef=useOllama?model+'@'+installed.digest+':retrieval-v1':'synthetic-multilingual-features:v1';
 function vector(text) {
   const value = Array(128).fill(0);
   for (const {segment,isWordLike} of segmenter.segment(text.normalize('NFKC').toLowerCase())) {
@@ -32,16 +42,34 @@ const active = new Set();
 const options = {isCurrent:(source,episode) => active.has(source.conversationId)
   && episode.evidence[0].sourceDigest===digest(episode.content)};
 const lexical = new ConversationEpisodeIndex(options);
+let requested=0, completed=0;
+async function embed(texts,prefix,signal) {
+  const result=await localFetch('/api/embed',{method:'POST',headers:{'content-type':'application/json'},signal,
+    body:JSON.stringify({model,input:texts.map(text=>prefix+text),truncate:false})});
+  if(result.embeddings?.length!==texts.length||result.embeddings.some(v=>v.length!==768||!v.every(Number.isFinite)))
+    throw Error('Invalid local model response');
+  return result.embeddings;
+}
 const hybrid = new ConversationEpisodeIndex({...options,embedding:{locality:'local',modelRef,
-  async embed({texts}) {return texts.map(vector);}
+  async embed({texts,signal}) {
+    requested++;
+    const result=useOllama?await embed(texts,'task: search result | query: ',signal):texts.map(vector);
+    completed++;
+    return result;
+  }
 }});
+const documents=cases.flatMap(([,current,outdated])=>[current,outdated]).concat('restricted sentinel 只供审计');
+const documentVectors=useOllama
+  ?await embed(documents,'title: none | text: ',AbortSignal.timeout(120000))
+  :documents.map(vector);
+let documentOffset=0;
 function add(id,content,sensitivity='private') {
   const source = {conversationId:id,generation:1,sourceDigest:digest(id)};
   const episode = {id,kind:'decision',sensitivity,createdAtMs:1,content,
     evidence:[{sourceType:'conversation',sourceId:id,sourceDigest:digest(content)}]};
   active.add(id);
   lexical.upsert({source,episode});
-  hybrid.upsert({source,episode,embedding:{modelRef,vector:vector(content)}});
+  hybrid.upsert({source,episode,embedding:{modelRef,vector:documentVectors[documentOffset++]}});
 }
 for (const [id,current,outdated] of cases) {
   add(id,current);
@@ -74,7 +102,8 @@ for (const [mode,index] of [['BM25',lexical],['hybrid',hybrid]]) {
   }
   // One relevant record per question. Fixed denominator Precision@5 is capped at 20%.
   times.sort((a,b)=>a-b);
-  console.log(JSON.stringify({mode,questions:queries.length,top1,top5,recallAt5:top5/queries.length,
+  console.log(JSON.stringify({mode,...(mode==='hybrid'?{modelRef,dimensions:documentVectors[0].length,requested,completed}:{}),
+    questions:queries.length,top1,top5,recallAt5:top5/queries.length,
     precisionAt5:top5/(queries.length*5),precisionAmongReturned:top5/Math.max(1,totalHits),
     p95Ms:Math.round(times[Math.ceil(times.length*0.95)-1]*100)/100},null,2));
 }
