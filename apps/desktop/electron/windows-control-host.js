@@ -4,6 +4,7 @@ import {toolArgumentsDigest} from '@personal-agent/tool-gateway';
 import {computerControlFailure} from './computer-control-errors.js';
 
 const REQUEST_TOOL = 'computer.request_access';
+const LEGACY_PRESENCE_MISS = 'windows-desktop-presence-miss:v1';
 const PRESENCE_MISS_PREFIX = 'windows-desktop-presence-miss:v2:';
 const PRESENCE_RECONFIRMED_PREFIX = 'windows-desktop-presence-reconfirmed:v2:';
 const REQUEST_SCOPE = 'computer:desktop:request';
@@ -286,9 +287,11 @@ export function createDesktopWindowsControlHost({createControlHost, pythonExecut
       const reviewAction=input.action?.replace(/[\p{Cc}\p{Cf}]+/gu,' ').trim();
       const stepId=stepMissId(reviewAction,context.runId);
       const notPresent={state:'not_present',...(reviewAction?{skippedAction:reviewAction}:{}),authorizationGranted:false};
+      if(application.runtime.loadCheckpoint(context.taskId,LEGACY_PRESENCE_MISS))return notPresent;
       const missKey=PRESENCE_MISS_PREFIX+stepId,reconfirmKey=PRESENCE_RECONFIRMED_PREFIX+stepId;
       const recordedMiss=missedSteps.get(context.taskId)?.get(stepId)??application.runtime.loadCheckpoint(context.taskId,missKey);
-      if(recordedMiss&&!application.runtime.loadCheckpoint(context.taskId,reconfirmKey))return notPresent;
+      if(recordedMiss&&(!isMissedStepValid(recordedMiss)||!application.runtime.loadCheckpoint(context.taskId,reconfirmKey)
+        ||!application.runtime.saveCheckpointOnce(context.taskId,reconfirmKey+':consumed',{runId:context.runId})))return notPresent;
       const seed=reviewAction?undefined:policySeed(context);policyPresenceSeeds.delete(context.taskId);
       const wait=new AbortController();
       const timer=setTimeout(()=>wait.abort(),30_000);
@@ -337,14 +340,15 @@ export function createDesktopWindowsControlHost({createControlHost, pythonExecut
       if(runtimeDeadline&&runtimeDeadline!==entry.deadline)return false;
       if(taskBinding(entry.taskId)!==entry.conversationBinding)return false;
       if(policyBinding()!==entry.policyBinding)return false;
-      if(runtime.loadCheckpoint?.(entry.taskId,PRESENCE_RECONFIRMED_PREFIX+entry.stepId))return false;
       return true;
     }catch{return false;}
   }
   function activeMissedConfirmation() {
     for(const [tid,steps] of missedSteps){
       for(const [sid,entry] of steps){
-        if(!isMissedStepValid(entry)){steps.delete(sid);continue;}
+        if(!isMissedStepValid(entry)||application.runtime.loadCheckpoint(entry.taskId,PRESENCE_RECONFIRMED_PREFIX+entry.stepId)){
+          steps.delete(sid);continue;
+        }
         return {taskId:entry.taskId,stepId:entry.stepId,...(entry.reviewAction?{reviewAction:entry.reviewAction}:{}),missedAt:entry.missedAt};
       }
       if(!steps.size)missedSteps.delete(tid);

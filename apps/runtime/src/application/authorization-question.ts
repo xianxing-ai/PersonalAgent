@@ -129,7 +129,7 @@ const LOCAL_WRITE_SCOPE = /(?:^|[.:])(?:write|patch|create|update)$/iu;
 const FORBIDDEN_LOCAL_AUTO_SCOPE = /(?:execute|verify|send|delete|remove|erase|install|uninstall|configure|enable|activate|pair|withdraw|respond|publish|push|merge|pay|transfer|grant|revoke|admin|system)/iu;
 const FORBIDDEN_TRUSTED_LOCAL_CONFIG_SCOPE = /(?:erase|delete|withdraw|install|uninstall|export|egress|voice|consume|execute|run|send|publish|push|merge|pay|transfer|grant|revoke)/iu;
 function isTrustedLocalConfigRequest(request: Omit<AuthorizationQuestionRequest, 'signal'>): boolean {
-  if (request.trustedLocalConfig !== true) return false;
+  if (request?.trustedLocalConfig !== true) return false;
   if (request.toolName !== 'desktop.authorization.intent' || request.sideEffect !== 'read') return false;
   if (request.taskConsent?.requiresNative === true) return false;
   if (!request.requirements?.length) return false;

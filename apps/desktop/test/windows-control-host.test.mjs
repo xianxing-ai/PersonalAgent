@@ -502,7 +502,13 @@ test('#732 missed F9 presence stays scoped to that step and allows safe explicit
   assert.equal(host.snapshot().missedConfirmation,undefined);
   assert.throws(()=>host.reconfirmMissedStep({taskId:'task-1',stepId:missed.stepId}),{code:'UNAUTHORIZED'});
 
+  binding='sandbox:2';
+  assert.equal((await reqAccess.execute({action:'Click Save'},context({runId:'run-stale-retry',deadline}))).state,'not_present');
+  binding='sandbox:1';
   const retryA=await reqAccess.execute({action:'Click Save'},context({runId:'run-A3',deadline}));
   assert.equal(retryA.state,'presence_confirmed');
+  assert.equal((await reqAccess.execute({action:'Click Save'},context({runId:'run-A4',deadline}))).state,'not_present');
+  checkpoints.set('task-1:windows-desktop-presence-miss:v1',{state:'not_present'});
+  assert.equal((await reqAccess.execute({action:'Legacy task step'},context({runId:'run-legacy',deadline}))).state,'not_present');
   await host.close();
 });
