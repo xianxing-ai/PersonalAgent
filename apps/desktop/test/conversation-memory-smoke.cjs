@@ -54,14 +54,15 @@ const {closeDesktop,trackOwnedDesktop}=require('../../../tests/manual/agentarts/
     await panelPage.waitForSelector('#send');
     const denied=await panelPage.evaluate(()=>window.desktop.invoke('memory.history.search',{query:'SQLite'}));
     assert.equal(denied.ok,false);
+    const deniedIndex=await panelPage.evaluate(()=>window.desktop.invoke('memory.history.index.configure',{action:'enable'}));
+    assert.equal(deniedIndex.ok,false);
     const opening=app.waitForEvent('window');
     assert.equal((await panelPage.evaluate(()=>window.desktop.invoke('admin.open',{page:'memory'}))).ok,true);
     const admin=await opening;
     await admin.waitForURL(/mode=admin/);
     const nav=admin.locator('.side [data-page="memory"]');
     if(await nav.getAttribute('aria-current')!=='page')await nav.click();
-    if(baseline){
-      const metrics=await admin.evaluate(async count=>{
+    const measureHistory=()=>admin.evaluate(async count=>{
         const form=document.querySelector('[data-history-search]');
         const button=form.querySelector('button');
         const results=document.querySelector('[data-history-results]');
@@ -87,9 +88,9 @@ const {closeDesktop,trackOwnedDesktop}=require('../../../tests/manual/agentarts/
         warm.sort((a,b)=>a-b);
         const percentile=p=>Math.round(warm[Math.ceil(warm.length*p)-1]*100)/100;
         return {coldMs:Math.round(coldMs*100)/100,p50Ms:percentile(.5),p95Ms:percentile(.95),p99Ms:percentile(.99)};
-      },200);
-      console.log(JSON.stringify({path:'Desktop form through IPC to rendered results',documents:messages.length+1,queries:200,...metrics}));
-    }
+    },200);
+    if(baseline)console.log(JSON.stringify({path:'Desktop form through IPC to rendered results',
+      documents:messages.length+1,queries:200,...await measureHistory()}));
     const recall=await admin.evaluate(()=>window.desktop.invoke('memory.history.search',{query:'SQLite'}));
     assert.equal(recall.ok,true,recall.error);
     assert.equal(recall.value.hits.length,2);
@@ -98,6 +99,31 @@ const {closeDesktop,trackOwnedDesktop}=require('../../../tests/manual/agentarts/
     await admin.getByText('SQLite 旧会话 <img>',{exact:true}).waitFor();
     await admin.getByText('SQLite 当前笔记',{exact:true}).waitFor();
     assert.equal(await admin.locator('[data-history-results] img').count(),0);
+    {
+      const initial=await admin.evaluate(()=>window.desktop.invoke('memory.history.index.status'));
+      assert.equal(initial.value.mode,'disabled');
+      const indexingStarted=Date.now();
+      await admin.getByRole('button',{name:'启用或恢复索引'}).click();
+      const expires=Date.now()+60000;
+      let ready;
+      while(Date.now()<expires) {
+        const result=await admin.evaluate(()=>window.desktop.invoke('memory.history.index.status'));
+        if(result.ok&&result.value.phase==='idle'&&result.value.archived===(baseline?101:1)){ready=result.value;break;}
+        if(!result.ok||result.value.phase==='error')throw Error('Background history index did not start: '+JSON.stringify(result));
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
+      assert.ok(ready,'Background history index did not settle');
+      if(baseline)console.log(JSON.stringify({path:'Desktop encrypted background index',documents:messages.length+1,
+        buildMs:Date.now()-indexingStarted,queries:200,...await measureHistory()}));
+      await admin.getByRole('button',{name:'暂停索引'}).click();
+      await admin.getByText('后台索引已暂停。',{exact:false}).waitFor();
+      const paused=await admin.evaluate(()=>window.desktop.invoke('memory.history.search',{query:'SQLite'}));
+      assert.equal(paused.value.hits.length,2,JSON.stringify(paused.value.hits));
+      await admin.getByRole('button',{name:'清除索引'}).click();
+      await admin.getByText('后台索引已关闭',{exact:true}).waitFor();
+      const afterClear=await admin.evaluate(()=>window.desktop.invoke('memory.history.search',{query:'SQLite'}));
+      assert.equal(afterClear.value.hits.length,2);
+    }
     console.log('PASS: the actual Desktop settings recall two original conversations through trusted IPC');
   }finally{if(tracked)await closeDesktop(app);else await app.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

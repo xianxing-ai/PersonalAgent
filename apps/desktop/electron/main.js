@@ -26,7 +26,7 @@ import {createOpenCliBrowserHost} from './opencli-browser-host.js';
 import {projectSubagentResult} from './subagent-result-projection.js';
 import {createConversationHistoryTool} from './conversation-history-tool.js';
 import {openDesktopContextMemory} from './context-memory-store.js';
-import {createConversationMemoryIndex} from './conversation-memory-index.js';
+import {createConversationHistoryIndexer} from './conversation-history-indexer.js';
 import {createDesktopContextMemoryHost} from './context-memory-host.js';
 import {createConnectorConversationTools} from './connector-conversation-tools.js';
 import {createGitHubConfig} from './github-config.js';
@@ -2897,6 +2897,7 @@ function ensureRiskAutonomyHost() {
 }
 
 async function initializeRuntime() {
+  conversationMemoryIndex?.close();
   conversationMemoryIndex=undefined;
   const runtimeModule = await import('@personal-agent/runtime/application');
   const runtimeRoot=await import('@personal-agent/runtime');
@@ -4872,10 +4873,31 @@ function focusRemoteMcpAuthorizationQuestion({taskId,approvalId}){
   pinned=true;openPanel(true);publish();return true;
 }
 
+function conversationHistoryIndexer() {
+  const application=runtimeApplication,history=conversations;
+  if(!ownsDesktopInstance||!competitionMode||!application?.readConversationContext||!history)
+    throw Error('会话历史索引仅在比赛设置中可用');
+  return conversationMemoryIndex??=createConversationHistoryIndexer({
+    path:path.join(app.getPath('userData'),'context-history-index.sqlite'),namespace:desktopHost.userNamespace,safeStorage,
+    listConversations:()=>[...history.sessions.values()],
+    readMessages:(conversationId,scope)=>{
+      const messages=history.messagesFor(undefined,conversationId).map(({id,role,text,createdAt})=>
+        ({id,role,content:text,createdAt}));
+      return application.readConversationContext({...scope,conversationId,historyMessages:messages}).flatMap(message=>{
+        if(!message.taskId)return [message];
+        const turn=history.turns.get(message.taskId);
+        return turn?.conversationId===conversationId?[{...message,createdAt:turn.createdAt}]:[];
+      });
+    }
+  });
+}
+
 async function initializeProductServices() {
   try {
     runtimeError = '';
     await initializeRuntime();
+    if(ownsDesktopInstance&&competitionMode&&runtimeApplication?.readConversationContext&&conversations)
+      conversationHistoryIndexer();
     await initializeModelFromEnvironment();
     if (competitionMode) {
       try {await initializeSisVoice();}
@@ -6007,25 +6029,20 @@ async function action(event, name, payload) {
       throw Error('会话历史检索仅在比赛设置中可用');
     const query=typeof payload?.query==='string'?payload.query.trim():'';
     if(!query || query.length>256 || Object.keys(payload).length!==1)throw Error('请输入 1 至 256 个字符的检索词');
-    const application=runtimeApplication,history=conversations;
-    conversationMemoryIndex??=createConversationMemoryIndex({
-      listConversations:()=>[...history.sessions.values()],
-      readMessages:(conversationId,scope)=>{
-        const messages=history.messagesFor(undefined,conversationId).map(({id,role,text,createdAt})=>
-          ({id,role,content:text,createdAt}));
-        return application.readConversationContext({...scope,conversationId,historyMessages:messages}).flatMap(message=>{
-          if(!message.taskId)return [message];
-          const turn=history.turns.get(message.taskId);
-          return turn?.conversationId===conversationId?[{...message,createdAt:turn.createdAt}]:[];
-        });
-      }
-    });
-    const recalled=conversationMemoryIndex,signal=AbortSignal.timeout(30000);
+    const application=runtimeApplication,recalled=conversationHistoryIndexer(),signal=AbortSignal.timeout(30000);
     const hits=await recalled.search(query,{signal,deadline:new Date(Date.now()+30000).toISOString()});
     if(recalled!==conversationMemoryIndex||application!==runtimeApplication||sender!==admin||sender.isDestroyed()
       ||event.senderFrame!==sender.webContents.mainFrame)
       throw Error('原历史检索范围已变化');
     return {hits};
+  }
+  if(name==='memory.history.index.status'||name==='memory.history.index.configure'){
+    if(sender!==admin)throw Error('会话历史索引仅在比赛设置中可用');
+    const indexer=conversationHistoryIndexer();
+    if(name==='memory.history.index.status')return indexer.status();
+    if(!payload||Object.keys(payload).length!==1||!['enable','pause','disable','clear'].includes(payload.action))
+      throw Error('无效的会话索引操作');
+    return indexer.configure(payload.action);
   }
   if (name === 'knowledge.status') return snapshot(sender === workspace ? 'workspace' : sender === admin ? undefined : 'panel').knowledge;
   if(name.startsWith('proactive.workflow.cloud.')){
@@ -7162,6 +7179,8 @@ app.whenReady().then(async () => {
   if(competitionMode&&!fakeMode)weatherCardHost=createWeatherCardHost({userData:app.getPath('userData'),getApplication:()=>runtimeApplication,
     readToolVersion:()=>productTools?.tools.find(tool=>tool.descriptor.name==='weather.forecast')?.descriptor.version,onUpdate:publish});
   app.once('will-quit',()=>{
+    try{conversationMemoryIndex?.close();}
+    catch{console.error('[history-index] close failed');}
     try{conversations?.close();}
     catch{console.error('[conversations] close failed after committed quit');}
     weatherCardHost?.dispose();
@@ -7232,7 +7251,10 @@ app.whenReady().then(async () => {
   });
   try {
     conversations = new Conversations(dataPaths.conversations,{sharedMain:true,
-      beforeMessageEdit:conversationId=>harnessContextHost?.invalidateCache?.(conversationId,'edited'),
+      beforeMessageEdit:conversationId=>{
+        harnessContextHost?.invalidateCache?.(conversationId,'edited');
+        conversationMemoryIndex?.invalidate(conversationId);
+      },
       onMessageChange:conversationId=>conversationMemoryIndex?.markDirty(conversationId)});
     // The cloud startup gate must not defer explicit local service management.
     // Constructing this owned host does not load weights or start a process.

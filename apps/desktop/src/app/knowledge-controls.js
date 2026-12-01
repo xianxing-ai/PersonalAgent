@@ -43,6 +43,14 @@ export function mountKnowledgeControls(container, invoke) {
     <p class="notice" data-search-status role="status"></p>
     <div class="knowledge-results" data-results></div>
     <h3 class="memory-subhead">会话历史</h3>
+    <p class="notice">后台索引默认关闭。启用后在本机加密索引当前和归档会话，也可暂停或清除索引。</p>
+    <p class="notice" data-history-index-status role="status"></p>
+    <div class="setting-actions" data-history-index-actions>
+      <button class="btn" type="button" data-index-action="enable">启用或恢复索引</button>
+      <button class="btn" type="button" data-index-action="pause">暂停索引</button>
+      <button class="btn" type="button" data-index-action="disable">关闭后台索引</button>
+      <button class="btn" type="button" data-index-action="clear">清除索引</button>
+    </div>
     <form class="knowledge-search-form memory-search" data-history-search>
       <input type="text" name="query" aria-label="会话历史关键词" placeholder="跨会话检索本机历史…" maxlength="256" required>
       <button class="btn" type="submit">检索会话</button>
@@ -87,6 +95,28 @@ export function mountKnowledgeControls(container, invoke) {
   const historyStatus = section.querySelector('[data-history-status]');
   const historyResults = section.querySelector('[data-history-results]');
   const historyButton = historyForm.querySelector('button');
+  const indexStatus=section.querySelector('[data-history-index-status]');
+  const indexButtons=[...section.querySelectorAll('[data-index-action]')];
+  const stateLabels={disabled:'后台索引已关闭',paused:'后台索引已暂停',restoring:'正在恢复本机索引',
+    scanning:'正在后台索引',idle:'后台索引已更新',retry_wait:'等待本机数据库',error:'后台索引暂不可用'};
+  let indexPoll, indexRequest=0, indexBusy=false;
+  async function refreshHistoryIndex(action) {
+    if(indexBusy)return;
+    const request=++indexRequest;
+    if(action)indexBusy=true;
+    try {
+      const state=await invoke(action?'memory.history.index.configure':'memory.history.index.status',action?{action}:undefined);
+      if(request!==indexRequest||!stateLabels[state?.phase])return;
+      indexStatus.textContent=state.message??(stateLabels[state.phase]+(state.mode==='disabled'?'':`。已处理当前会话 ${state.current}，归档会话 ${state.archived}，共 ${state.total} 个会话。`));
+      for(const button of indexButtons) {
+        const target=button.dataset.indexAction;
+        button.disabled=target==='pause'?state.mode!=='running':target==='disable'?state.mode==='disabled'
+          :target==='enable'?state.mode==='running'&&state.phase!=='error':false;
+      }
+    } catch(error) {if(request===indexRequest)indexStatus.textContent=error.message||'无法读取本机索引状态。';}
+    finally {if(action)indexBusy=false;}
+  }
+  for(const button of indexButtons)button.addEventListener('click',()=>refreshHistoryIndex(button.dataset.indexAction));
 
   const watchStatus = section.querySelector('[data-watch-status]');
   const watchNamespace = section.querySelector('[data-watch-namespace]');
@@ -378,6 +408,16 @@ export function mountKnowledgeControls(container, invoke) {
 
   return {
     render,
-    show(visible) { section.hidden = !visible; },
+    show(visible) {
+      section.hidden=!visible;
+      if(visible&&!indexPoll) {
+        void refreshHistoryIndex();
+        indexPoll=setInterval(refreshHistoryIndex,1500);
+      } else if(!visible&&indexPoll) {
+        clearInterval(indexPoll);
+        indexPoll=undefined;
+        indexRequest++;
+      }
+    },
   };
 }

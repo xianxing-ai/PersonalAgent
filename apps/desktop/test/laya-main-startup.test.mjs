@@ -70,7 +70,7 @@ async function fixture(t, {memory = 8 * 1024 ** 3} = {}) {
     syntheticMvp:false, agentArtsResponseMode:undefined, repairCandidateVersion:undefined,
     layaPort:undefined, layaKey:undefined, runtimeApplication:undefined, localLaya:undefined,
     mailConfig:undefined, mailHost:undefined, proactiveHost:undefined,
-    runtimeBuildIdentityReader:undefined, conversationToolAccess:undefined, conversations:undefined,
+    runtimeBuildIdentityReader:undefined, conversationToolAccess:undefined, conversations:undefined, conversationMemoryIndex:undefined,
     Conversations:class {activeConversationId(){return 'desktop-panel';}}, initializeInstalledSkills:async () => {}, runtimeError:'', connectionLabel:'',
     createConversationToolAccess:() => ({}), admin,
     localServicesStopped:true, stopP5DeviceTelemetry:async () => {}, startP5DeviceTelemetry:async () => {},
