@@ -21,7 +21,7 @@ export function createDesktopHost({onOrbPlacementChanged} = {}) {
     if (recoveryPrompt || win.isDestroyed()) return;
     recoveryPrompt = true;
     try {
-      const {response} = await dialog.showMessageBox({type: 'warning', title: 'PersonalAgent', message: '桌面设置未响应或已中断 / Desktop settings interrupted', detail: '重新加载会丢失未保存的设置。Reload discards unsaved settings.', buttons: ['重新加载 / Reload', '取消 / Cancel'], defaultId: 1, cancelId: 1});
+      const {response} = await dialog.showMessageBox({type: 'warning', title: 'Synstar', message: '桌面设置未响应或已中断 / Desktop settings interrupted', detail: '重新加载会丢失未保存的设置。Reload discards unsaved settings.', buttons: ['重新加载 / Reload', '取消 / Cancel'], defaultId: 1, cancelId: 1});
       if (response === 0 && !win.isDestroyed()) win.webContents.reload();
     } finally { recoveryPrompt = false; }
   }
@@ -103,7 +103,12 @@ export function createDesktopHost({onOrbPlacementChanged} = {}) {
     if (lowering.has(win)) return lowering.get(win).request;
     const controller = new AbortController();
     const request = lowerOwnDesktopWindow(win, {electronDir: dir, packaged: app.isPackaged,
-      resourcesPath: process.resourcesPath, signal: controller.signal}).finally(() => lowering.delete(win));
+      resourcesPath: process.resourcesPath, signal: controller.signal}).then(() => {
+      // The native command can finish after a user reopens the panel. Restore
+      // its stacking order only while it still owns focus; moveTop does not activate it.
+      if (mode === 'panel' && state.value.settings.orbPlacement === 'bottom' &&
+          !win.isDestroyed() && win.isVisible() && win.isFocused()) win.moveTop();
+    }).finally(() => lowering.delete(win));
     lowering.set(win, {controller, request});
     return request;
   }
@@ -162,7 +167,7 @@ export function createDesktopHost({onOrbPlacementChanged} = {}) {
   function openSettings() {
     if (settingsWindow && !settingsWindow.isDestroyed()) { settingsWindow.restore(); settingsWindow.show(); settingsWindow.focus(); return; }
     const display = screen.getPrimaryDisplay().workArea;
-    settingsWindow = new BrowserWindow({...restore('desktop-settings', {width: Math.min(780, display.width), height: Math.min(700, display.height)}), title: 'PersonalAgent · 桌面设置', autoHideMenuBar: true,
+    settingsWindow = new BrowserWindow({...restore('desktop-settings', {width: Math.min(780, display.width), height: Math.min(700, display.height)}), title: 'Synstar · 桌面设置', autoHideMenuBar: true,
       webPreferences: {preload: path.join(dir, 'desktop-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false}});
     attach(settingsWindow, 'desktop-settings');
     settingsWindow.webContents.setWindowOpenHandler(() => ({action: 'deny'}));

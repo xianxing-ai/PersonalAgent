@@ -6419,6 +6419,39 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
     return this.runtime.getTask(task.taskId);
   }
 
+  /** Trusted host entry point for a scheduler firing. Renderers use task.submit. */
+  submitScheduledTextTask(input:SubmitTaskInput, deadline:string):TaskSnapshot {
+    if(this.profile!=='huawei_ict_agentarts')
+      throw new ProtocolError('UNSUPPORTED_CAPABILITY','Competition scheduling is unavailable');
+    const previous=this.runtime.findTaskByIdempotencyKey(input.idempotencyKey);
+    const origin=previous?this.runtime.loadCheckpoint(previous.taskId,'scheduled-text-origin:v1') as
+      {origin?:string;deadline?:string}|undefined:undefined;
+    if(previous&&origin?.origin!=='autonomous')
+      throw new ProtocolError('REVISION_CONFLICT','Original task was not admitted by the scheduler');
+    const originalDeadline=origin?.deadline??deadline;
+    if(!Number.isFinite(Date.parse(originalDeadline))||(!previous&&Date.parse(originalDeadline)<=this.now().getTime()))
+      throw new ProtocolError('TIMEOUT','Scheduled task deadline expired');
+    const task=this.runtime.submitTaskWithCheckpoint(input,'scheduled-text-origin:v1',{origin:'autonomous',deadline:originalDeadline});
+    this.dispatchAcceptedTextTask(task.taskId,input.goal,input.conversationId,originalDeadline);
+    return this.runtime.getTask(task.taskId);
+  }
+
+  readTaskUsageOrigin(taskId:string):'user'|'autonomous' {
+    const visited=new Set<string>();
+    while(!visited.has(taskId)) {
+      visited.add(taskId);
+      const task=this.runtime.getTask(taskId);
+      if(task.conversationId?.startsWith('desktop-proactive') || task.conversationId?.startsWith('proactive-source:')
+        ||this.runtime.loadCheckpoint(taskId,'desktop-proactive-source-v1')!=null
+        ||this.runtime.loadCheckpoint(taskId,'scheduled-text-origin:v1')!=null
+        ||this.runtime.loadCheckpoint(taskId,'desktop-proactive-workflow-v1')!==undefined)return 'autonomous';
+      const parent=this.runtime.loadCheckpoint(taskId,'subtask-parent') as {parentTaskId?:string}|undefined;
+      if(!parent?.parentTaskId)return 'user';
+      taskId=parent.parentTaskId;
+    }
+    throw new ProtocolError('UNAUTHORIZED','Task usage origin has a cyclic parent binding');
+  }
+
   private dispatchSubmittedTextTask(request: Request, response: SuccessfulResponse): void {
     const taskId = response.data && typeof response.data === 'object' && 'taskId' in response.data ? response.data.taskId : undefined;
     const goal = request.operation === 'task.submit' ? request.payload.goal : undefined;
@@ -6476,7 +6509,7 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
           assistantId:item.assistantId,displayName:item.displayName,role:item.role,status:item.status,
         }))});
         // Host-owned hint: users speak naturally; do not ask for tool names or IDs.
-        goal=`${goal}\n\n【主对话值班】当前助手：${roster}。用户不会说工具名或 assistantId。交给某助手时：有则直接投递；没有则先创建同名助手再投递。`;
+        goal=`${goal}\n\n【主对话值班】当前助手：${roster}。用户不会说工具名或 assistantId。交给某助手时：有则直接投递；没有则先创建同名助手再投递。主对话仅挂载轻量只读工具（如 calendar.events、weather.forecast、feeds.*）；凡涉及日历创建/修改/取消、邮件读写、待办、GitHub、知识库、文件/命令或当前工具表未列出的读写能力，必须直接调用 subagent.dispatch 派发工人执行（工人通过 capability.search 拥有完整工具与连接器目录），禁止因主对话目录未列出写工具而声称没有写入能力。`;
       }
       if(this.delegateUserTasks&&!manualCompaction&&!this.frontDeskTurn(taskId)) {
         const selected=this.runtime.loadCheckpoint(taskId,'execution-model') as ExecutionModelSelection|undefined;
@@ -6546,7 +6579,11 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
     const assistants=this.runtime.listAssistants();
     return assistants.map(assistant=>{
       const child=this.latestAssistantChild(assistant.role);
-      if(!child||['succeeded','failed','cancelled'].includes(child.state))return assistant;
+      if(child?.state==='waiting_reconciliation'&&assistant.activeTaskId===child.taskId) {
+        const {activeTaskId: _pausedTask, ...rest}=assistant;
+        return {...rest,status:'idle' as const};
+      }
+      if(!child||['succeeded','failed','cancelled','waiting_reconciliation'].includes(child.state))return assistant;
       return {...assistant,status:child.state==='waiting_approval'?'waiting_approval' as const:'working' as const,activeTaskId:child.taskId};
     });
   }
@@ -7038,8 +7075,9 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
     if(!saved?.role)return;
     const assistant=this.runtime.ensureAssistants().find(item=>item.role===saved.role);
     const summary=(child.resultSummary??child.error?.message??child.state).slice(0,280);
-    if(assistant&&['succeeded','failed','cancelled'].includes(child.state)) {
-      this.runtime.updateAssistant(assistant.assistantId,{status:'idle',activeTaskId:null,unreadDelta:1,lastSummary:summary});
+    const terminal= ['succeeded','failed','cancelled'].includes(child.state);
+    if(assistant&&(terminal||child.state==='waiting_reconciliation')) {
+      this.runtime.updateAssistant(assistant.assistantId,{status:'idle',activeTaskId:null,unreadDelta:terminal?1:0,lastSummary:summary});
     } else if(assistant) {
       this.runtime.updateAssistant(assistant.assistantId,{status:child.state==='waiting_approval'?'waiting_approval':'working',activeTaskId:child.taskId});
     }

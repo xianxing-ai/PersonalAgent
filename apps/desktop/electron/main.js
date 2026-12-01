@@ -46,7 +46,7 @@ import {freemem,totalmem,availableParallelism} from 'node:os';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync} from 'node:fs';
 import {EventCursor} from '@personal-agent/client';
 import {register, requestTaskCancellation, submitConversationTask} from './runtime.js';
-import {openDesktopActivity} from './activity-host.js';
+import {openDesktopActivity, projectRepairActivityFromCheckpoint} from './activity-host.js';
 import {panelBounds, clampOrb, dockedOrbBounds, draggedGroupBounds, placeOrb, ORB_DOCK_HANDLE_WIDTH, ORB_DOCK_HANDLE_HEIGHT} from './placement.js';
 import {orbShapeRects} from './orb-hit-testing.js';
 import {Conversations} from './conversations.js';
@@ -191,8 +191,8 @@ import {prepareWorkflowHostPreflight} from './workflow-host-preflight.js';
 import {createAgentArtsModelSettings,readDesktopExecutionModel,refreshAgentArtsModelsOnStartup} from './agentarts-model-settings.js';
 import {createAgentArtsConfig} from './agentarts-config.js';
 import {createNativeEgressHost} from './egress-dialog-host.js';
-import {extractGitSha40} from './egress-host.js';
-import {createUsageBudgetProduct, isAutonomousRuntimeTask, modelApiUsageHooks, PROACTIVE_SOURCE_TASK_CHECKPOINT} from './usage-budget-product.js';
+import {extractGitSha40,extractFencedText,extractVerifiedPiiTokens,hasOnlyVerifiedPii} from './egress-host.js';
+import {createUsageBudgetProduct, isAutonomousRuntimeTask, modelApiUsageHooks} from './usage-budget-product.js';
 import {initializeDefaultWorkspace,readSavedWorkspaceStatus} from './default-workspace.js';
 import {createAgentArtsObservationConfig} from './agentarts-observation-config.js';
 import {resolveDesktopAgentArtsObservation,createAgentArtsDeploymentRequestAuth,createAgentArtsEvaluationRequestAuth} from './agentarts-observation-auth.js';
@@ -292,7 +292,6 @@ const snapshotPublisher = createSnapshotPublisher({project:projectWindowSnapshot
   onError:()=>{runtimeError='桌面状态投影失败；任务记录仍由 Runtime 保留';}});
 let orb;
 let panel;
-let panelPageLoaded = false;
 let draftQuitPreflight;
 let admin;
 let workspace;
@@ -570,6 +569,7 @@ let dailyBriefingHost;
 let approvalFocus;
 let todoFailure = '';
 let personalDashboardHost;
+let personalDashboardFailure = '';
 let todoClosing;
 let todoClosed = false;
 let notepadHost;
@@ -893,6 +893,18 @@ function projectFailureRepair(task) {
   } catch { return {}; }
 }
 
+function recordTaskRepairActivity(taskId) {
+  if (runtimeClosed || !runtimeApplication?.runtime || !activityProduct || typeof taskId !== 'string' || !taskId) return;
+  try {
+    const checkpoint = runtimeApplication.runtime.loadCheckpoint(taskId, 'repair-decision:v1');
+    const executions = typeof runtimeApplication.runtime.readToolExecutions === 'function'
+      ? runtimeApplication.runtime.readToolExecutions(taskId) : [];
+    const lastTool = Array.isArray(executions) ? executions.at(-1)?.toolName : undefined;
+    const projected = projectRepairActivityFromCheckpoint(taskId, checkpoint, lastTool);
+    if (projected) activityProduct.recordRepair(projected);
+  } catch { /* Activity recording never interrupts task state projection or repair actions. */ }
+}
+
 function taskResultMetadata(task) {
   if (runtimeClosed || !runtimeApplication) return undefined;
   const source=runtimeApplication.runtime;
@@ -1153,7 +1165,7 @@ function snapshot(surface) {
     feeds: feedsHost?.snapshot(),
     weather:weatherCardHost?.snapshot(),
     todo: todoHost?.snapshot() ?? {available:false,items:[],notifications:[],reason:todoFailure || '待办将在 Runtime 连接后可用'},
-    personalDashboard: personalDashboardHost?.snapshot() ?? {available:false,period:'weekly',cards:[],reason:'个人数据看板将在 Runtime 连接后开始汇总'}}),
+    personalDashboard: personalDashboardHost?.snapshot() ?? {available:false,period:'weekly',cards:[],reason:personalDashboardFailure || '个人数据看板将在 Runtime 连接后开始汇总'}}),
     dailyBriefing: dailyBriefingHost?.snapshot() ?? {available:false, enabled:true, localTime:'08:00', briefing:null},
     approvalFocus: surface === 'panel' || surface === 'workspace' ? approvalFocus : undefined,
     goalCloud:goalCloudHost?{...goalCloudHost.snapshot(),plan:goalPlan?.snapshot()??{goalId:'',revision:0,subtasks:[]}}:{available:false,sessionAllowed:false,reason:'目标工具将在 Runtime 连接后可用',plan:{goalId:'',revision:0,subtasks:[]}},
@@ -1451,7 +1463,6 @@ function placePanelNearOrb() {
 function openPanel(focus = false) {
   if (!orb || !panel || orb.isDestroyed() || panel.isDestroyed()) return;
   if (!focus && workspace && !workspace.isDestroyed() && workspace.isVisible()) return;
-  if (panelPageLoaded && !panel.isVisible()) panel.setBackgroundColor('#00000000');
   placePanelNearOrb();
   if (focus) {
     if (panel.isMinimized?.()) panel.restore();
@@ -1459,6 +1470,30 @@ function openPanel(focus = false) {
     panel.focus?.();
   } else panel.showInactive();
   away = 0;
+}
+
+function pollPanelHover() {
+  if (orb.isDestroyed() || dragging === true || away > Date.now()) return;
+  const point = screen.getCursorScreenPoint();
+  const bounds = orb.getBounds();
+  const near = desktopHost.settings.hover && desktopHost.settings.orbPlacement === 'top'
+    && Math.hypot(point.x - bounds.x - bounds.width / 2, point.y - bounds.y - bounds.height / 2) <= 90;
+  if (!panel.isVisible()) {
+    if (near) openPanel();
+    return;
+  }
+  const box = panel.getBounds();
+  const inside = point.x >= box.x && point.x < box.x + box.width && point.y >= box.y && point.y < box.y + box.height;
+  // A hover preview becomes an editing surface when the user clicks into it.
+  // Moving the pointer away while typing must not hide the focused window.
+  if (near || inside || pinned || panel.isFocused()) {
+    away = 0;
+  } else if (!away) {
+    away = Date.now();
+  } else if (Date.now() - away > 520) {
+    void hidePanel().catch(reportPanelVoiceFailure);
+    away = 0;
+  }
 }
 
 function stopOrbDrag() {
@@ -1502,7 +1537,7 @@ function openAdmin(page) {
   admin = windowFor('admin', {width: Math.min(1180, area.width), height: Math.min(800, area.height)},
     // Resizable windows use native maximize/restore state; transparent Windows
     // windows only resize to the work area without reliably entering that state.
-    {title: 'PersonalAgent · 设置', frame: false, transparent: false,
+    {title: 'Synstar · 设置', frame: false, transparent: false,
       backgroundMaterial: adminAcrylic ? 'acrylic' : 'none',
       backgroundColor: adminAcrylic ? '#00000000' : '#090b10',
       roundedCorners: true, hasShadow: true, minWidth: 600, minHeight: 400});
@@ -1653,7 +1688,7 @@ const operatorBrakeTray = createOperatorBrakeTrayController({
       {label: '打开设置', click: () => openAdmin()},
       {label: '桌面设置与恢复', click: () => desktopHost.openSettings()},
       {type: 'separator'},
-      {label: '退出 PersonalAgent', click: () => app.quit()},
+      {label: '退出 Synstar', click: () => app.quit()},
     ]));
   },
   publish: () => publish(),
@@ -1816,7 +1851,7 @@ async function openWorkspace() {
   const area = screen.getDisplayMatching(orb.getBounds()).workArea;
   const width = Math.min(1280, area.width - 32), height = Math.min(820, area.height - 32);
   workspace = windowFor('workspace', {width, height, x: area.x + Math.round((area.width-width)/2), y: area.y + Math.round((area.height-height)/2)},
-    {title: 'PersonalAgent · 工作区', frame: false, ...workspaceWindowAppearance(nativeTheme), roundedCorners: true, hasShadow: true, minWidth: Math.min(760,width), minHeight: Math.min(540,height)});
+    {title: 'Synstar · 工作区', frame: false, ...workspaceWindowAppearance(nativeTheme), roundedCorners: true, hasShadow: true, minWidth: Math.min(760,width), minHeight: Math.min(540,height)});
   bindWorkspaceMaterial(workspace,nativeTheme);
   workspace.once('ready-to-show', () => workspace.focus());
   const window=workspace;
@@ -1926,7 +1961,7 @@ async function openSubagentConversation(payload,surface){
   const area=screen.getDisplayMatching(orb.getBounds()).workArea;
   const width=Math.min(780,area.width-32),height=Math.min(760,area.height-32);
   const window=windowFor('subagent',{width,height,x:area.x+Math.round((area.width-width)/2),y:area.y+Math.round((area.height-height)/2)},
-    {title:'PersonalAgent · 子智能体对话',frame:true,transparent:false,backgroundColor:'#151515',minWidth:Math.min(420,width),minHeight:Math.min(440,height)});
+    {title:'Synstar · 子智能体对话',frame:true,transparent:false,backgroundColor:'#151515',minWidth:Math.min(420,width),minHeight:Math.min(440,height)});
   const record={window,binding:{parentTaskId:detail.parentTaskId,taskId:detail.taskId},activityTaskIds:childActivityTaskIds(detail),
     revision:runtimeApplication.runtime.getTask(detail.taskId).updatedAt,lastUsedAt:Date.now(),checkedAt:0};
   subagentWindows.set(key,record);
@@ -1986,7 +2021,7 @@ function openAllSubagentConversations(){
   const area=screen.getDisplayMatching(orb.getBounds()).workArea;
   const width=Math.min(900,area.width-32),height=Math.min(760,area.height-32);
   subagentListWindow=windowFor('subagent-list',{width,height,x:area.x+Math.round((area.width-width)/2),y:area.y+Math.round((area.height-height)/2)},
-    {title:'PersonalAgent · 全部子智能体',frame:true,transparent:false,backgroundColor:'#151515',minWidth:Math.min(420,width),minHeight:Math.min(440,height)});
+    {title:'Synstar · 全部子智能体',frame:true,transparent:false,backgroundColor:'#151515',minWidth:Math.min(420,width),minHeight:Math.min(440,height)});
   subagentListWindow.on('closed',()=>{subagentListWindow=undefined;});
 }
 
@@ -2164,6 +2199,9 @@ function applyEvent(event) {
       if (current?.state !== 'failed' && ['UNAUTHORIZED', 'SCOPE_DENIED', 'TIMEOUT', 'CANCELLED'].includes(failureCode)) {
         const auditAction = failureCode === 'TIMEOUT' ? 'timeout' : failureCode === 'CANCELLED' ? 'cancelled' : 'denied';
         permissionAudit?.recordEvent(auditAction, `task:${event.taskId}:${failureCode}`);
+      }
+      if (event.type === 'task.failed' || event.payload?.state === 'waiting_reconciliation') {
+        recordTaskRepairActivity(event.taskId);
       }
     }
     if (event.type === 'task.created' && event.payload.conversationId?.startsWith('knowledge-watch:')
@@ -2623,9 +2661,17 @@ function initializeAuthorizationHosts(runtimeModule){
     available:()=>Boolean(panel&&!panel.isDestroyed()||workspace&&!workspace.isDestroyed()),onUpdate:()=>publish(['approvals']),
     profiles:[{ref:'low-risk-auto',label:'低风险自动',mode:'read-only',revision:1,available:true,lowRiskAuto:true},
       {ref:'default-read-only',label:'每次都询问',mode:'read-only',revision:1,available:true},
-      {ref:'workspace-write',label:'受限写入',mode:'workspace-write',revision:1,available:true},
-      {ref:'full-access',label:'完全访问',mode:'full-access',revision:1,available:true}],
+      {ref:'workspace-write',label:'受限写入',mode:'workspace-write',revision:1,available:true,lowRiskAuto:true,localWriteAuto:true},
+      {ref:'full-access',label:'完全访问',mode:'full-access',revision:1,available:true,fullAccessAutoContent:true}],
     defaultProfileRef:'low-risk-auto',
+    canAutoApprove:kind=>{
+      const autonomy=riskAutonomyHost?.snapshot?.();
+      if(!autonomy)return true;
+      if(autonomy.revoked===true||autonomy.stance==='conservative')return false;
+      if(kind==='low-risk'&&autonomy.categories?.some(item=>item.category==='read'&&item.override==='ask'))return false;
+      if(kind==='local-write'&&autonomy.categories?.some(item=>item.category==='local_reversible_write'&&item.override==='ask'))return false;
+      return true;
+    },
     resolveProfile:(request,selected)=>selected.mode==='read-only'&&(request.taskConsent?.mode==='workspace-write'||request.requirements.some(item=>
       item.scopes.some(scope=>/:(?:write|execute|verify|patch|send|create|delete)(?:$|:)/u.test(scope)
         ||scope==='notifications:settings'||/^(?:memory\.(?:save|erase|withdraw)|skill\.(?:install|enable|uninstall)|experience\.activate|workflow\.(?:enable|delete)|facts\.erase|feeds\.classify|knowledge\.(?:configure|pair)|remoteMcp\.configure)$/u.test(scope)))
@@ -2635,6 +2681,17 @@ function initializeAuthorizationHosts(runtimeModule){
   authorizationIntentHost?.close();
   authorizationIntentHost=createDesktopAuthorizationIntentHost({getApplication:()=>runtimeApplication,question:authorizationQuestionPort,
     openConversation:()=>openPanel(true)});
+}
+
+function readDesktopEgressPolicy() {
+  if(!runtimeApplication||!authorizationQuestionHost)return {mode:'ask'};
+  try{
+    const selected=authorizationQuestionHost.sandboxSnapshot()?.selected;
+    if(selected?.mode==='full-access')return {mode:'full-access'};
+    if(selected?.mode==='workspace-write')return {mode:'auto-standard'};
+    if(selected?.mode==='read-only'&&(selected?.ref==='low-risk-auto'||selected?.label==='低风险自动'))return {mode:'auto-standard'};
+    return {mode:'ask'};
+  }catch{return {mode:'ask'};}
 }
 
 function authorizeAgentArtsEgress(scope) {
@@ -2648,9 +2705,10 @@ function authorizeAgentArtsEgress(scope) {
     activePanelConversationId:()=>conversations?.activeConversationId('panel'),
   });
   if(!binding)return false;
-  return authorizationIntentHost.request({action:'model.egress',payload:scope.payloadDigest,
-    scope:{taskId:scope.taskId,requestId:scope.requestId,destination:scope.destination},
-    summary:`将当前任务所列内容仅发送本次到 ${scope.destination}`,
+  return authorizationIntentHost.request({action:'model.egress',
+    payload:{taskId:scope.taskId,requestId:scope.requestId,payloadDigest:scope.payloadDigest},
+    scope:{destination:scope.destination},
+    summary:`允许本任务向已配置云端地址 ${scope.destination} 发送非敏感对话内容`,
     deadline:scope.deadline,signal:scope.signal,
     isCurrent:()=>owner===runtimeApplication&&isEgressReviewConversationCurrent({...binding,taskId:scope.taskId},{
       resolveConversation:taskId=>conversationToolAccess.resolveConversation(taskId),
@@ -2658,7 +2716,123 @@ function authorizeAgentArtsEgress(scope) {
       readToolConversation:taskId=>owner.readToolConversation(taskId),
       activePanelConversationId:()=>conversations?.activeConversationId('panel'),
     }),
-    egressReview:{conversationId:binding.conversationId,payload:scope.payload}});
+    egressReview:{conversationId:binding.conversationId,payload:scope.payload,ownerTaskId:scope.taskId,destination:scope.destination,allowTaskReuse:true}});
+}
+
+const approvedTaskPiiScopes = new Map();
+
+function resolveRootEgressTaskId(owner, taskId) {
+  if (typeof taskId !== 'string' || !taskId) return undefined;
+  let current = taskId;
+  for (let depth = 0; depth < 8; depth++) {
+    const parent = owner.runtime.loadCheckpoint?.(current, 'subtask-parent');
+    const delegated = owner.readDelegatedUserTaskParent?.(current);
+    let nextId = typeof parent?.parentTaskId === 'string' && parent.parentTaskId
+      ? parent.parentTaskId
+      : typeof delegated?.taskId === 'string' && delegated.taskId
+        ? delegated.taskId
+        : undefined;
+    if (!nextId) {
+      try {
+        const conv = owner.runtime.getTask(current)?.conversationId ?? '';
+        const match = /^desktop-subtask:([a-f0-9-]{36})$/iu.exec(conv);
+        if (match) nextId = match[1];
+      } catch {}
+    }
+    if (!nextId || nextId === current) break;
+    current = nextId;
+  }
+  return current;
+}
+
+async function authorizePiiAgentArtsEgress(scope) {
+  const owner=runtimeApplication;
+  if(!owner||!authorizationIntentHost||!conversationToolAccess)return false;
+  const panelId=conversations?.activeConversationId('panel');
+  const binding=scope.taskId!==undefined
+    ?resolveEgressReviewConversation({
+      taskId:scope.taskId,
+      resolveConversation:taskId=>conversationToolAccess.resolveConversation(taskId),
+      readTask:taskId=>owner.runtime.getTask(taskId),
+      readToolConversation:taskId=>owner.readToolConversation(taskId),
+      activePanelConversationId:()=>panelId,
+    })
+    :(panelId?{conversationId:panelId,assistantOwned:false,directPanel:true}:undefined);
+  if(!binding)return false;
+  const fingerprints=scope.piiDetections?.fingerprints??[];
+  const categories=scope.piiDetections?.categories?.length?scope.piiDetections.categories.join('、'):'个人敏感信息';
+  const rootTaskId=resolveRootEgressTaskId(owner,scope.taskId);
+  const nowMs=Date.now();
+  for(const [k,v]of approvedTaskPiiScopes)if(v.expiresAt<=nowMs)approvedTaskPiiScopes.delete(k);
+  const cacheKey=rootTaskId?JSON.stringify([rootTaskId,scope.destination]):undefined;
+  const existing=cacheKey?approvedTaskPiiScopes.get(cacheKey):undefined;
+  const covered=existing&&fingerprints.every(fp=>existing.fingerprints.has(fp));
+  const consentScope=covered?existing.consentScope:createHash('sha256').update(JSON.stringify(fingerprints)).digest('hex');
+  const summary=covered
+    ?existing.summary
+    :`检测到个人敏感信息（${categories}），是否允许发送到 ${scope.destination}？（可选择本任务允许或永久放行）`;
+  const allowed=await authorizationIntentHost.request({
+    action:'model.egress.pii',
+    payload:{taskId:scope.taskId??'direct',requestId:scope.requestId,payloadDigest:scope.payloadDigest},
+    scope:{destination:scope.destination,piiFingerprints:covered?[...existing.fingerprints].sort():fingerprints},
+    summary,
+    deadline:scope.deadline,
+    signal:scope.signal,
+    isCurrent:()=>owner===runtimeApplication&&(binding.directPanel
+      ?conversations?.activeConversationId('panel')===binding.conversationId
+      :isEgressReviewConversationCurrent({...binding,taskId:scope.taskId},{
+        resolveConversation:taskId=>conversationToolAccess.resolveConversation(taskId),
+        readTask:taskId=>owner.runtime.getTask(taskId),
+        readToolConversation:taskId=>owner.readToolConversation(taskId),
+        activePanelConversationId:()=>panelId,
+      })),
+    egressReview:{
+      conversationId:binding.conversationId,
+      payload:scope.redactedPreview||'（已脱敏预览）',
+      ...(rootTaskId?{ownerTaskId:rootTaskId,destination:scope.destination,allowTaskReuse:true,consentScope}:{}),
+    },
+  });
+  if(allowed&&cacheKey&&!covered){
+    if(approvedTaskPiiScopes.size>=128)approvedTaskPiiScopes.delete(approvedTaskPiiScopes.keys().next().value);
+    const merged=new Set([...(existing?.fingerprints??[]),...fingerprints]);
+    approvedTaskPiiScopes.set(cacheKey,{consentScope,summary,fingerprints:merged,expiresAt:Date.parse(scope.deadline)});
+  }
+  return allowed;
+}
+
+function authorizeSecretAgentArtsEgress(scope) {
+  const owner=runtimeApplication;
+  if(!owner||!authorizationIntentHost||!conversationToolAccess)return false;
+  const panelId=conversations?.activeConversationId('panel');
+  const binding=scope.taskId!==undefined
+    ?resolveEgressReviewConversation({
+      taskId:scope.taskId,
+      resolveConversation:taskId=>conversationToolAccess.resolveConversation(taskId),
+      readTask:taskId=>owner.runtime.getTask(taskId),
+      readToolConversation:taskId=>owner.readToolConversation(taskId),
+      activePanelConversationId:()=>panelId,
+    })
+    :(panelId?{conversationId:panelId,assistantOwned:false,directPanel:true}:undefined);
+  if(!binding)return false;
+  const categories=scope.secretDetections?.categories?.length?scope.secretDetections.categories.join('、'):'密钥/凭据';
+  return authorizationIntentHost.request({
+    action:'model.egress.secret',
+    forceAsk:true,
+    payload:{taskId:scope.taskId??'direct',requestId:scope.requestId,payloadDigest:scope.payloadDigest},
+    scope:{destination:scope.destination,secretFingerprints:scope.secretDetections?.fingerprints??[]},
+    summary:`检测到疑似真实密钥/凭据（${categories}），是否允许发送到 ${scope.destination}？（可加入白名单）`,
+    deadline:scope.deadline,
+    signal:scope.signal,
+    isCurrent:()=>owner===runtimeApplication&&(binding.directPanel
+      ?conversations?.activeConversationId('panel')===binding.conversationId
+      :isEgressReviewConversationCurrent({...binding,taskId:scope.taskId},{
+        resolveConversation:taskId=>conversationToolAccess.resolveConversation(taskId),
+        readTask:taskId=>owner.runtime.getTask(taskId),
+        readToolConversation:taskId=>owner.readToolConversation(taskId),
+        activePanelConversationId:()=>conversations?.activeConversationId('panel'),
+      })),
+    egressReview:{conversationId:binding.conversationId,payload:scope.redactedPreview||'（已脱敏预览）',secretWarning:true},
+  });
 }
 
 async function initializeLocalAuthorizationControlPlane(){
@@ -2702,6 +2876,14 @@ function ensureRiskAutonomyHost() {
     store: createEncryptedAutonomyStore(storage),
     channel: {sendAdvisoryNotification: input => desktopNotificationPort?.sendAdvisoryNotification(input)},
     getApplication: () => runtimeApplication,
+    onActivity: record => activityProduct?.recordAutonomy(record),
+  });
+  activityProduct?.bindAutonomy({
+    revert: auditId => {
+      const result = riskAutonomyHost.compensateAudit(auditId);
+      if (!result?.executed) throw Error('自动执行补偿已不可用');
+      publish();
+    },
   });
   return riskAutonomyHost;
 }
@@ -2895,7 +3077,7 @@ async function initializeRuntime() {
             if (!item.batchId) return;
             return notificationApplicationHost.deliverBatch({batchId:item.batchId,
               scope:{kind:'connector',connectorId:'productivity'},expiresAt:new Date(Date.now()+30_000).toISOString(),
-              title:'PersonalAgent 待办提醒',body:item.summary.slice(0,2000),source:'productivity'});
+              title:'Synstar 待办提醒',body:item.summary.slice(0,2000),source:'productivity'});
           }});}
         catch {todoFailure = '待办存储无法读取，原数据已保留，请恢复本机安全存储';}
       }
@@ -2914,7 +3096,7 @@ async function initializeRuntime() {
           },
           readTaskBinding:taskId=>conversationToolAccess.resolveConversation(taskId),
           onPrompt:request=>{
-            if(request.state==='waiting'&&request.kind==='presence'&&Notification.isSupported())new Notification({title:'PersonalAgent 本机确认',
+            if(request.state==='waiting'&&request.kind==='presence'&&Notification.isSupported())new Notification({title:'Synstar 本机确认',
               body:'保持本次操作的应用在前台，按 F9 确认当前任务在场。具体写入仍按原任务审批。'}).show();
             publish();
           },
@@ -2941,7 +3123,7 @@ async function initializeRuntime() {
           await windowsControlHost.start({deadline:new Date(Date.now()+60_000).toISOString(),signal:new AbortController().signal});
         }
         browserControlHost=createBrowserControlHost({userDataPath:path.join(app.getPath('userData'),'controlled-browser'),
-          downloadDirectory:path.join(app.getPath('downloads'),'PersonalAgent'),
+          downloadDirectory:path.join(app.getPath('downloads'),'Synstar'),
           authorizeWorkflowTarget:input=>f14Workflow?.authorizeWorkflowTarget(input)===true,
           isFullAccess:()=>computerControlConfig?.snapshot().enabled===true&&windowsControlHost?.snapshot().observationExportAllowed===true&&authorizationQuestionHost?.automaticallyApproves()===true,
           authorizePresence:async scope=>{
@@ -3057,7 +3239,7 @@ async function initializeRuntime() {
         requestWorkspaceExportExact:(query,context)=>publicReferenceConsent?.requestExact(query,context),
         jobHelperExecutable:existsSync(commandHelper)?commandHelper:undefined,
         selectDirectory:async () => {
-          const result = await dialog.showOpenDialog(admin, {title:'选择允许 PersonalAgent 使用的编程工作区',
+          const result = await dialog.showOpenDialog(admin, {title:'选择允许 Synstar 使用的编程工作区',
             properties:['openDirectory']});
           return result.canceled ? undefined : result.filePaths[0];
         },
@@ -3236,7 +3418,7 @@ async function initializeRuntime() {
       const subagentAvailability = {
         toolName: SUBAGENT_DISPATCH_TOOL_NAME,
         toolVersion: SUBAGENT_DISPATCH_TOOL_VERSION,
-        publicDescription: '新建并派发后台工人执行任务（worker.list 为空或没有合适工人时必须调用本工具；支持 researcher/coder/reviewer/planner/coordinator 角色，工人拥有全部工作工具与连接器）。',
+        publicDescription: '新建并派发后台工人执行任务（主对话仅挂载轻量只读工具；凡涉及日历创建/修改/取消、邮件读写、待办、GitHub、知识库、文件/命令或当前目录未列出的读写能力，必须调用本工具派发工人，工人通过 capability.search 拥有全部工作工具与连接器）。',
         publicEnumPaths:['/subtasks/*/role','/subtasks/*/reasoningEffort'],
         available: async ({taskId}) => runtimeApplication.isDefaultSubagentAvailable()
           && !runtimeApplication.runtime.getTask(taskId).conversationId?.startsWith('desktop-subtask:'),
@@ -3654,7 +3836,10 @@ async function initializeRuntime() {
         },
       });
       contentFence=createContentFenceProduct({readGoal:taskId=>{
-        try {return runtimeApplication.runtime.getTask(taskId).goal??'';} catch {return '';}
+        try {
+          const rootTaskId=resolveRootEgressTaskId(runtimeApplication,taskId)??taskId;
+          return runtimeApplication.runtime.getTask(rootTaskId).goal??'';
+        } catch {return '';}
       }});
       conversationTools=contentFence.wrapTools(conversationTools);
       conversationTools=permissionAudit.observeTools(conversationTools);
@@ -3903,6 +4088,7 @@ async function initializeRuntime() {
           f19Workflow?.prepareCloseQuestion?.(scope,authorizationQuestionHost);
           if(/^(?:computer\.desktop\.|computer\.request_access$|computer\.vision\.|browser\.)/.test(scope.toolName))computerTasks.add(scope.taskId);
           authorizationIntentHost.prepareQuestion(scope);
+          if(scope.toolName==='calendar.cancel')authorizationQuestionHost.prepare(scope,{forceAsk:true,requirements:[]});
           calendarMeetingHost?.prepareAuthorization?.(scope);
           mailHost?.prepareAuthorization?.(scope);
           mailAnalysisHost?.prepareAuthorization?.(scope);
@@ -3928,14 +4114,15 @@ async function initializeRuntime() {
           return decision;
         },
         assertToolAllowed:scope=>{
-          assertDeletionOperationSupported(scope);
+          assertDeletionOperationSupported(scope,{calendarCancelApprovalGate:Boolean(authorizationQuestionHost)});
           assertNoUnresolvedWriteReplay({application:runtimeApplication,...scope});
           const conversationId=runtimeApplication.readToolConversation(scope.taskId);
           if(conversationId&&conversations.containsConversation(conversationId))
             assertConversationProhibitions({...scope,rules:conversations.prohibitions(conversationId)});
         },
-        standingAutonomy:input=>developerDirectionHost?runtimeModule.standingDecisionForTool(developerDirectionHost.session, input):undefined,
+        standingAutonomy:input=>input.toolName==='calendar.cancel'?undefined:(developerDirectionHost?runtimeModule.standingDecisionForTool(developerDirectionHost.session, input):undefined),
         requiresToolAuthorization:scope=>authorizationQuestionHost.automaticallyApproves()||authorizationQuestionHost.requiresAuthorization(scope)
+          ||scope.toolName==='calendar.cancel'
           ||remoteMcpCompetition.ownsTool(scope.toolName)
           ||scope.toolName===AUTHORIZATION_INTENT_TOOL||scope.toolName==='mail.review'||scope.toolName==='notifications.interruption_policy.set'
           ||scope.toolName==='mail.reconcile_send'||scope.toolName==='mail.reconcile_archive'
@@ -4181,6 +4368,7 @@ async function initializeRuntime() {
         runtimePath: dbPath, userNamespace: namespace,
       });
       if(startupRecovered)await competitionFactBridge?.recover();
+      if(startupRecovered)publish();
     } else {
       const createApplication = process.argv.includes('--weather-tools')
         ? (await import('@personal-agent/runtime/weather')).createOpenMeteoApplication
@@ -4210,7 +4398,11 @@ async function initializeRuntime() {
           },
         });
         await personalDashboardHost.start();
-      } catch { personalDashboardHost = undefined; }
+        personalDashboardFailure = '';
+      } catch {
+        personalDashboardHost = undefined;
+        personalDashboardFailure = '个人数据看板初始化失败，请检查本机安全存储与 Runtime 状态。';
+      }
     }
     if (typeof operatorBrake !== 'undefined') operatorBrake.attach();
     if (typeof refreshTrayMenu === 'function') refreshTrayMenu();
@@ -4560,21 +4752,13 @@ async function initializeRuntime() {
     submitTask: async input => {
       const conversationId = typeof input.conversationId === 'string' && input.conversationId.trim()
         ? input.conversationId.trim() : `proactive-source:${desktopHost.userNamespace}`;
-      const submit = async () => {
-        const result = await client.call('task.submit', {goal: input.goal, conversationId}, {idempotencyKey: input.idempotencyKey});
-        try {
-          runtimeApplication?.runtime?.saveCheckpoint?.(result.taskId, PROACTIVE_SOURCE_TASK_CHECKPOINT, {
-            version: 1,
-            source: 'proactive-source',
-            conversationId,
-          });
-        } catch { /* Autonomous conversationId prefix already enforces budget gating. */ }
-        return {taskId: result.taskId, state: result.state ?? 'created'};
-      };
+      const deadline = new Date(Date.now() + readCompetitionExecutionPolicy().taskTimeoutMs).toISOString();
+      const submit = () => runtimeApplication.submitScheduledTextTask({...input, conversationId}, deadline);
       return usageBudgetProduct ? usageBudgetProduct.withOrigin('autonomous', submit) : submit();
     },
     namespace: desktopHost.userNamespace,
     onUpdate: publish,
+    onActivity: outcome => activityProduct?.recordProactive(outcome),
   });
   eventPoll = setInterval(() => {const operatorPaused=typeof operatorBrake!=='undefined'&&operatorBrake.isPaused();
     void pumpEvents(); if(!operatorPaused){void todoHost?.tick(); void personalDashboardHost?.tick();}
@@ -4780,6 +4964,7 @@ async function action(event, name, payload) {
   if (name === 'task.repair') {
     if ((sender !== panel && sender !== workspace) || !runtimeApplication) throw Error('请从当前对话处理失败');
     const result = failureRepairHost().act(payload);
+    if (typeof payload?.taskId === 'string') recordTaskRepairActivity(payload.taskId);
     publish();
     return result;
   }
@@ -5097,7 +5282,9 @@ async function action(event, name, payload) {
     const clean = requirePlainRecord(payload, ['assistantId'], '读取助手对话参数无效');
     const assistantId = requireCleanText(clean.assistantId, '请选择一个助手', 128).trim();
     if (assistantId !== clean.assistantId) throw Error('助手标识格式无效');
-    return runtimeApplication.readAssistantThread(assistantId);
+    const thread = runtimeApplication.readAssistantThread(assistantId);
+    publish();
+    return thread;
   }
   if (name === 'assistant.submit') {
     if (sender !== panel && sender !== workspace) throw Error('请从对话里给助手发消息');
@@ -6738,6 +6925,15 @@ app.whenReady().then(async () => {
   powerMonitor.on('on-battery',sampleResources);powerMonitor.on('on-ac',sampleResources);
   desktopHost = createDesktopHost({onOrbPlacementChanged: reconfigureOrbPlacement});
   activityProduct = openDesktopActivity({userData:app.getPath('userData'),onUpdate:publish});
+  activityProduct.bindRepair({
+    stopRetry: taskId => {
+      if (runtimeClosed || !runtimeApplication?.runtime) throw Error('运行时尚未就绪');
+      const result = failureRepairHost().act({taskId, action: 'abandon'});
+      if (!result?.accepted) throw Error(result?.reason || '停止重试未受理');
+      recordTaskRepairActivity(taskId);
+      publish();
+    },
+  });
   microphonePermissionGate = createMicrophonePermissionGate({
     expectedPageUrl: pathToFileURL(entry).href,
     isTrustedWindow: (contents,mode) => {
@@ -6776,6 +6972,9 @@ app.whenReady().then(async () => {
   agentArtsConfig = createAgentArtsConfig({userData: app.getPath('userData'), safeStorage,
     onCloudRun: info => usageBudgetProduct.recordCloud(info)});
   egressHost=createNativeEgressHost({dialog,authorizeTaskEgress:authorizeAgentArtsEgress,
+    authorizeSecretEgress:authorizeSecretAgentArtsEgress,
+    authorizePiiEgress:authorizePiiAgentArtsEgress,
+    readEgressPolicy:readDesktopEgressPolicy,
     isTrustedIdentifier:id=>{
       if(typeof id!=='string')return false;
       const isUuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu.test(id);
@@ -6821,6 +7020,73 @@ app.whenReady().then(async () => {
         }
       }catch{}
       return shas;
+    },
+    readTrustedConnectorOutputs(taskId){
+      const runtime=runtimeApplication?.runtime;
+      if(!runtime||typeof taskId!=='string'||!taskId)return undefined;
+      const texts=new Set();
+      const collect=value=>{
+        if(typeof value!=='string'||value.length===0||texts.size>=2000)return;
+        texts.add(value);
+        const inner=extractFencedText(value)?.inner;
+        if(inner&&texts.size<2000)texts.add(inner);
+      };
+      try{
+        const queue=[taskId],seen=new Set();
+        while(queue.length&&seen.size<64){
+          const currentId=queue.shift();
+          if(typeof currentId!=='string'||!currentId||seen.has(currentId))continue;
+          seen.add(currentId);
+          for(const record of runtime.readToolExecutions(currentId)){
+            if(['mail.inbox','mail.accounts','calendar.events','feeds.collect'].includes(record.toolName)
+              &&record.state==='confirmed'&&record.executionStarted){
+              const saved=runtime.loadCheckpoint(currentId,'tool-result-'+record.evidenceId);
+              const result=saved?.result;
+              if(!result||typeof result!=='object')continue;
+              if(Array.isArray(result.items)){
+                for(const item of result.items){
+                  if(!item||typeof item!=='object')continue;
+                  collect(item.contentRef);collect(item.dedupeKey);collect(item.externalId);
+                  collect(item.accountRef);collect(item.summary);collect(item.title);
+                }
+              }
+              if(Array.isArray(result.accounts)){
+                for(const account of result.accounts){
+                  if(!account||typeof account!=='object')continue;
+                  collect(account.label);collect(account.accountRef);
+                  collect(account.address);collect(account.email);
+                }
+              }
+            }
+          }
+          const subagents=runtimeApplication.readSubagentTasks?.(currentId);
+          if(Array.isArray(subagents)){
+            for(const child of subagents){
+              if(child?.taskId&&!seen.has(child.taskId))queue.push(child.taskId);
+            }
+          }
+        }
+        const verifiedPii=extractVerifiedPiiTokens(texts);
+        if(verifiedPii.size>0){
+          for(const record of runtime.readToolExecutions(taskId)){
+            if(record.toolName==='subagent.dispatch'&&record.state==='confirmed'&&record.executionStarted){
+              const saved=runtime.loadCheckpoint(taskId,'tool-result-'+record.evidenceId);
+              const result=saved?.result;
+              if(!result||typeof result!=='object')continue;
+              if(hasOnlyVerifiedPii(result.summary,verifiedPii))collect(result.summary);
+              if(hasOnlyVerifiedPii(result.aggregatedSummary,verifiedPii))collect(result.aggregatedSummary);
+              if(Array.isArray(result.subtasks)){
+                for(const subtask of result.subtasks){
+                  if(!subtask||typeof subtask!=='object')continue;
+                  if(hasOnlyVerifiedPii(subtask.result,verifiedPii))collect(subtask.result);
+                  if(hasOnlyVerifiedPii(subtask.error,verifiedPii))collect(subtask.error);
+                }
+              }
+            }
+          }
+        }
+      }catch{}
+      return texts;
     },
     readPendingWorkflowGraph({taskId,requestId,deadline}){
       const runtime=runtimeApplication?.runtime;
@@ -6938,13 +7204,6 @@ app.whenReady().then(async () => {
   panel = windowFor('panel', panelBounds(orb.getBounds(), area),
     {frame: false, skipTaskbar: true, resizable: false, hasShadow: false, roundedCorners: true, ...panelWindowAppearance(nativeTheme)});
   const panelMaterial=bindPanelMaterial(panel, nativeTheme);
-  const clearPanelBackingFlash = () => {
-    if (panelPageLoaded && panel && !panel.isDestroyed()) panel.setBackgroundColor('#00000000');
-  };
-  const onPanelThemeUpdated = () => { queueMicrotask(clearPanelBackingFlash); };
-  nativeTheme.on('updated', onPanelThemeUpdated);
-  panel.once('closed', () => { panelPageLoaded = false; nativeTheme.removeListener('updated', onPanelThemeUpdated); });
-  panel.webContents.on('did-finish-load', () => { panelPageLoaded = true; clearPanelBackingFlash(); });
   panel.on('close', event => { if (!app.isQuitting) { event.preventDefault(); void hidePanel().catch(reportPanelVoiceFailure); } });
   panel.on('hide', () => {void stopPanelVoice({preserveWake: true}).catch(reportPanelVoiceFailure);});
   panel.webContents.once('did-finish-load', () => {void voiceStartupHost?.start().catch(reportPanelVoiceFailure);});
@@ -6993,19 +7252,7 @@ app.whenReady().then(async () => {
   }
   screen.on('display-removed', reposition);
   screen.on('display-metrics-changed', reposition);
-  poll = setInterval(() => {
-    if (orb.isDestroyed() || dragging === true) return;
-    const point = screen.getCursorScreenPoint();
-    const bounds = orb.getBounds();
-    if (away > Date.now()) return;
-    const near = desktopHost.settings.orbPlacement === 'top'
-      && Math.hypot(point.x - bounds.x - bounds.width / 2, point.y - bounds.y - bounds.height / 2) <= 90;
-    const panelVisible = panel.isVisible();
-    const panelBoundsValue = panelVisible ? panel.getBounds() : undefined;
-    const inside = panelVisible && point.x >= panelBoundsValue.x && point.x <= panelBoundsValue.x + panelBoundsValue.width && point.y >= panelBoundsValue.y && point.y <= panelBoundsValue.y + panelBoundsValue.height;
-    if ((near && desktopHost.settings.hover) || inside || pinned) { away = 0; if (near && desktopHost.settings.hover && !panelVisible) openPanel(); }
-    else if (panelVisible) { if (!away) away = Date.now(); else if (Date.now() - away > 520) { void hidePanel().catch(reportPanelVoiceFailure); away = 0; } }
-  }, 80);
+  poll = setInterval(pollPanelHover, 80);
   draftQuitPreflight=createDraftQuitPreflight({windows:()=>[panel,workspace],retry:()=>app.quit(),
     onFailure:error=>{app.isQuitting=false;runtimeError=error.message;publish();}});
   // Long-running sessions grow a renderer past what the user can keep using (#435). A reload is

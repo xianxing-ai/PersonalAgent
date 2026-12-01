@@ -10,6 +10,11 @@ function stepDisclosureKey(step, index) {
   return typeof step?.stepId === 'string' && step.stepId.length > 0 ? `step:${step.stepId}` : `step-index:${index}`;
 }
 
+function isFailedToolOutcome(resultSummary, label) {
+  return (typeof resultSummary === 'string' && /^\[failed:[A-Z_]+\]$/.test(resultSummary.trim()))
+    || (typeof label === 'string' && /未完成$/.test(label.trim()));
+}
+
 export function rememberActivity(store, event) {
   if (!event || typeof event.taskId !== 'string') return undefined;
   const current = store.get(event.taskId) ?? emptyLive();
@@ -32,12 +37,13 @@ export function rememberActivity(store, event) {
     }
   } else if (event.kind === 'tool_result') {
     if (typeof event.stepId === 'string' && event.stepId.length > 0) {
+      const outcomeState = isFailedToolOutcome(event.resultSummary, event.label) ? 'failed' : 'completed';
       const step = [...current.steps].reverse().find(item => item.stepId === event.stepId && item.state === 'running')
         ?? [...current.steps].reverse().find(item => item.stepId === event.stepId);
       if (step) {
         step.resultSummary = event.resultSummary;
         step.durationMs = event.durationMs;
-        step.state = 'completed';
+        step.state = outcomeState;
         step.label = event.label || step.label;
       } else {
         current.steps.push({
@@ -46,7 +52,7 @@ export function rememberActivity(store, event) {
           toolName: event.toolName,
           resultSummary: event.resultSummary,
           durationMs: event.durationMs,
-          state: 'completed',
+          state: outcomeState,
           unmatchedCall: true,
         });
       }
@@ -61,7 +67,12 @@ export function liveFromTranscript(transcript) {
   for (const segment of transcript?.segments ?? []) {
     if (segment.kind === 'reasoning' || segment.kind === 'reasoning_summary') live.reasoning += segment.text ?? '';
     else if (segment.kind === 'answer') live.answer += segment.text ?? '';
-    else if (segment.kind === 'tool') live.steps.push({stepId: segment.stepId, label: segment.label, toolName: segment.toolName, argsSummary: segment.argsSummary, resultSummary: segment.resultSummary, durationMs: segment.durationMs, state: segment.resultSummary ? 'completed' : 'running'});
+    else if (segment.kind === 'tool') {
+      const state = isFailedToolOutcome(segment.resultSummary, segment.label)
+        ? 'failed'
+        : segment.resultSummary ? 'completed' : 'running';
+      live.steps.push({stepId: segment.stepId, label: segment.label, toolName: segment.toolName, argsSummary: segment.argsSummary, resultSummary: segment.resultSummary, durationMs: segment.durationMs, state});
+    }
     else if (segment.kind === 'summary') live.summary = segment.text ?? live.summary;
     if (segment.startedAt) live.startedAt = Date.parse(segment.startedAt) || live.startedAt;
     if (segment.updatedAt) live.updatedAt = Date.parse(segment.updatedAt) || live.updatedAt;
@@ -176,6 +187,16 @@ function formatStepDuration(durationMs) {
   return `${(durationMs / 1000).toFixed(durationMs >= 10_000 ? 0 : 1)}s`;
 }
 
+function settleInactiveStep(step, task, isActive) {
+  if (isActive || !step || isTraceStepTerminal(step.state) || step.state === 'waiting_approval') return step;
+  const settledState = task?.state === 'cancelled' || task?.cancelRequested ? 'cancelled' : task?.state === 'succeeded' ? 'completed' : 'failed';
+  const rawLabel = step.toolName === 'workflow.shadow_preview' ? '影子工作流试运行预览' : (step.label || step.toolName || '工具');
+  const settledLabel = /^正在调用\s+/.test(rawLabel)
+    ? `${rawLabel.replace(/^正在调用\s+/, '')} ${settledState === 'completed' ? '已返回' : settledState === 'cancelled' ? '已停止' : '未完成'}`
+    : rawLabel;
+  return {...step, state: settledState, label: settledLabel};
+}
+
 export function answerCardHtml(task, live, escape) {
   const reasoning = live?.reasoning ?? '';
   const streamed = stripProfileMetadata(live?.answer ?? '');
@@ -189,11 +210,12 @@ export function answerCardHtml(task, live, escape) {
   const thinking = reasoning
     ? `<details class="thinking-block" data-disclosure-key="thinking"${thinkingOpen}><summary>${traceHeadIconHtml('think')}<span class="trace-label${isActive ? ' is-shimmer' : ''}">${isActive ? '思考中' : '思考过程'}${formatElapsed(live, !isActive)}</span><span class="trace-chevron" aria-hidden="true"></span></summary><p class="thinking-body">${escape(reasoning)}</p></details>`
     : '';
-  const tools = steps.length ? `<div class="tool-steps">${steps.map((step, index) => {
+  const tools = steps.length ? `<div class="tool-steps">${steps.map((rawStep, index) => {
+    const step = settleInactiveStep(rawStep, task, isActive);
     const key = stepDisclosureKey(step, index);
     const stepOpen = openDisclosures.has(key) ? ' open' : '';
     const label = step.toolName === 'workflow.shadow_preview' ? '影子工作流试运行预览' : step.label || step.toolName || '工具';
-    const stepRunning = !isTraceStepTerminal(step.state) && step.state !== 'waiting_approval';
+    const stepRunning = isActive && !isTraceStepTerminal(step.state) && step.state !== 'waiting_approval';
     const logo = describeTraceStepLogo({...step, label});
     const verb = describeTraceStepVerb({...step, label});
     const dur = formatStepDuration(step.durationMs);
@@ -262,12 +284,74 @@ export function assistantStatusLabel(status) {
   return '空闲';
 }
 
+const ASSISTANT_ICON_PRESETS = Object.freeze({
+  coder: {
+    tone: 'sky',
+    svg: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.1 5.8 2.8 9l3.3 3.2M11.9 5.8 15.2 9l-3.3 3.2M10.1 4.3 7.9 13.7"/></svg>',
+  },
+  coordinator: {
+    tone: 'mint',
+    svg: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="5.8" r="1.9"/><circle cx="13" cy="5.8" r="1.9"/><circle cx="9" cy="12.8" r="1.9"/><path d="M6.9 5.8h4.2M5.9 7.5l2.1 3.6M12.1 7.5 10 11.1"/></svg>',
+  },
+  planner: {
+    tone: 'amber',
+    svg: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="9" r="6.2"/><polygon points="11.9,6.1 9.9,9.9 6.1,11.9 8.1,8.1" fill="currentColor" stroke="none"/></svg>',
+  },
+  researcher: {
+    tone: 'violet',
+    svg: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 4.8c1.9-.5 4-.2 6.2 1 2.2-1.2 4.3-1.5 6.2-1v8.4c-1.9-.4-4-.1-6.2 1-2.2-1.1-4.3-1.4-6.2-1Z"/><path d="M9 5.8v8.4"/></svg>',
+  },
+  reviewer: {
+    tone: 'rose',
+    svg: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2.6 14.4 4.7v4.1c0 3.3-2.2 5.6-5.4 6.6-3.2-1-5.4-3.3-5.4-6.6V4.7Z"/><path d="m6.6 9.1 1.7 1.7 3.2-3.2"/></svg>',
+  },
+});
+
+const ASSISTANT_FALLBACK_POOL = Object.freeze([
+  {
+    tone: 'teal',
+    svg: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round" aria-hidden="true"><path d="M9 2.5 10.8 7.2 15.5 9l-4.7 1.8L9 15.5 7.2 10.8 2.5 9l4.7-1.8Z"/></svg>',
+  },
+  {
+    tone: 'indigo',
+    svg: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 9h2.8l1.8-4.2 3.4 8.4 2-4.2h3"/></svg>',
+  },
+  {
+    tone: 'ochre',
+    svg: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2.6 14.6 5.8v6.4L9 15.4 3.4 12.2V5.8Z"/><path d="M3.4 5.8 9 9l5.6-3.2M9 9v6.4"/></svg>',
+  },
+  {
+    tone: 'lime',
+    svg: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.8 2.6 4.6 9.8h4.1l-.5 5.6 5.2-7.2H9.3Z"/></svg>',
+  },
+]);
+
+export function assistantVisualSpec(assistant = {}) {
+  const id = String(assistant?.assistantId ?? '').trim().toLowerCase();
+  const role = String(assistant?.role ?? '').trim().toLowerCase();
+  if (ASSISTANT_ICON_PRESETS[id]) return ASSISTANT_ICON_PRESETS[id];
+  if (ASSISTANT_ICON_PRESETS[role]) return ASSISTANT_ICON_PRESETS[role];
+  const hint = `${assistant?.displayName ?? ''} ${assistant?.instructions ?? ''}`.toLowerCase();
+  if (/编码|代码|开发|工程|脚本|code|dev/.test(hint)) return ASSISTANT_ICON_PRESETS.coder;
+  if (/协作|统筹|沟通|群聊|传达|coord|collab|team/.test(hint)) return ASSISTANT_ICON_PRESETS.coordinator;
+  if (/规划|计划|拆解|路线|排期|plan|road/.test(hint)) return ASSISTANT_ICON_PRESETS.planner;
+  if (/资料|检索|文档|知识|笔记|阅读|论文|research|doc|wiki/.test(hint)) return ASSISTANT_ICON_PRESETS.researcher;
+  if (/审查|评审|检查|安全|风险|测试|review|audit|qa/.test(hint)) return ASSISTANT_ICON_PRESETS.reviewer;
+  if (/写|文案|润色|翻译|总结|创作|write|draft/.test(hint)) return ASSISTANT_FALLBACK_POOL[0];
+  if (/监控|追踪|提醒|简报|动态|watch|monitor/.test(hint)) return ASSISTANT_FALLBACK_POOL[1];
+  let hash = 0;
+  const seed = String(assistant?.assistantId || assistant?.displayName || 'assistant');
+  for (let i = 0; i < seed.length; i += 1) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  return ASSISTANT_FALLBACK_POOL[hash % ASSISTANT_FALLBACK_POOL.length];
+}
+
 export function assistantCardHtml(assistant, escape) {
   const unread = assistant.unreadCount > 0 ? `<span class="unread">${assistant.unreadCount} 条未读</span>` : '';
   const cleanSummary = stripProfileMetadata(assistant.lastSummary || '');
   const summary = cleanSummary ? `<em>${escape(cleanSummary)}</em>` : '';
   const status = assistant.status || 'idle';
-  return `<button type="button" class="assistant-card" data-assistant-id="${escape(assistant.assistantId)}" data-status="${escape(status)}"><strong>${escape(assistant.displayName)}</strong><small>${escape(assistant.instructions || '')}</small><small>${assistantStatusLabel(status)} ${unread}</small>${summary}</button>`;
+  const spec = assistantVisualSpec(assistant);
+  return `<button type="button" class="assistant-card" data-assistant-id="${escape(assistant.assistantId)}" data-status="${escape(status)}" data-tone="${spec.tone}"><span class="assistant-card-icon" data-tone="${spec.tone}" aria-hidden="true">${spec.svg}</span><strong>${escape(assistant.displayName)}</strong><small>${escape(assistant.instructions || '')}</small><small>${assistantStatusLabel(status)}${unread ? ` ${unread}` : ''}</small>${summary}</button>`;
 }
 
 const traceDoneStates = new Set(['succeeded', 'failed', 'cancelled', 'waiting_reconciliation']);
@@ -328,31 +412,41 @@ function collectTraceSteps(task, live, children = []) {
   return ordered;
 }
 
+export function approvalWaitLabel(task, children = []) {
+  if (task.cancelRequested || task.state === 'cancelling') return '';
+  if (task.state === 'waiting_approval') return '等待你的授权';
+  if (!traceDoneStates.has(task.state) && children.some(child => child.state === 'waiting_approval')) return '子任务等待你的授权';
+  return '';
+}
+
 export function traceBlockHtml(task, live, children = [], escape) {
   if (!task || task.bodyWithheld || task.conflictOnly) return '';
   const steps = collectTraceSteps(task, live, children);
   const isActive = !traceDoneStates.has(task.state) && !task.outputTruncated && !task.cancelRequested;
+  const waitingForApproval = approvalWaitLabel(task, children);
+  const showActivity = isActive && !waitingForApproval;
   const delegated = children.length > 0 || task.backgroundDelegation === true;
   const reasoning = typeof live?.reasoning === 'string' ? live.reasoning.trim() : '';
   if (!reasoning && !steps.length && !isActive && !delegated) return '';
   const openDisclosures = live?.openDisclosures instanceof Set ? live.openDisclosures : new Set();
   const elapsed = formatElapsed(live, !isActive);
-  const phase = activePhaseLabel(task);
+  const phase = waitingForApproval || activePhaseLabel(task);
   const hasAnswer = Boolean((live?.answer ?? '').trim() || (typeof task.resultSummary === 'string' && task.resultSummary.trim()));
-  const showThinking = Boolean(reasoning) || (isActive && !steps.length && !hasAnswer && !delegated);
+  const showThinking = Boolean(reasoning) || (showActivity && !steps.length && !hasAnswer && !delegated);
   const thinkingHtml = showThinking
-    ? `<details class="trace-disclosure trace-thinking" data-disclosure-key="thinking"${openDisclosures.has('thinking') ? ' open' : ''}><summary>${traceHeadIconHtml('think')}<span class="trace-label${isActive ? ' is-shimmer' : ''}">${isActive ? '正在思考' : '思考过程'}${elapsed}</span><span class="trace-chevron" aria-hidden="true"></span></summary><div class="trace-thinking-body">${escape(reasoning || '正在分析任务并规划步骤…')}</div></details>`
+    ? `<details class="trace-disclosure trace-thinking" data-disclosure-key="thinking"${openDisclosures.has('thinking') ? ' open' : ''}><summary>${traceHeadIconHtml('think')}<span class="trace-label${showActivity ? ' is-shimmer' : ''}">${showActivity ? '正在思考' : '思考过程'}${elapsed}</span><span class="trace-chevron" aria-hidden="true"></span></summary><div class="trace-thinking-body">${escape(reasoning || '正在分析任务并规划步骤…')}</div></details>`
     : '';
   const showProcess = steps.length > 0 || delegated;
   let processHtml = '';
   if (showProcess) {
     const label = steps.length > 0
       ? (isActive ? `${phase} · 执行过程 · ${steps.length} 步` : `执行过程 · ${steps.length} 步${elapsed}`)
-      : (isActive ? `${phase} · 子智能体执行中` : '子智能体已结束');
+      : waitingForApproval || (isActive ? `${phase} · 子智能体执行中` : '子智能体已结束');
     const body = steps.length > 0
-      ? `<ol class="trace-step-list">${steps.map(step => {
+      ? `<ol class="trace-step-list">${steps.map(rawStep => {
+        const step = settleInactiveStep(rawStep, task, isActive);
         const icon = traceStepGlyph(step.state);
-        const stepRunning = icon.cls === 'running';
+        const stepRunning = isActive && !waitingForApproval && icon.cls === 'running';
         const logo = describeTraceStepLogo(step);
         const verb = describeTraceStepVerb(step);
         const meta = [
@@ -362,8 +456,8 @@ export function traceBlockHtml(task, live, children = [], escape) {
         const duration = step.durationMs !== undefined ? `<span class="trace-step-time">${escape(String(step.durationMs))}ms</span>` : '';
         return `<li class="trace-step-item" data-step-state="${escape(icon.cls)}"><div class="trace-step-row"><span class="trace-step-verb${stepRunning ? ' is-shimmer' : ''}">${escape(verb)}</span>${traceLogoHtml(logo)}<strong class="trace-step-target${stepRunning ? ' is-shimmer' : ''}">${escape(step.label)}</strong>${duration}<span class="trace-step-glyph" aria-hidden="true">${icon.glyph}</span></div>${meta ? `<small class="trace-step-meta">${escape(meta)}</small>` : ''}</li>`;
       }).join('')}</ol>`
-      : `<p class="trace-empty-note">${escape(isActive ? '子智能体正在后台处理，你可以继续在主对话输入…' : '已委派子智能体完成执行。')}</p>`;
-    processHtml = `<details class="trace-disclosure trace-process" data-disclosure-key="process"${openDisclosures.has('process') ? ' open' : ''}><summary>${traceHeadIconHtml('process')}<span class="trace-label${isActive ? ' is-shimmer' : ''}">${escape(label)}</span><span class="trace-chevron" aria-hidden="true"></span></summary>${body}</details>`;
+      : `<p class="trace-empty-note">${escape(waitingForApproval ? '请查看当前对话中的授权请求。' : isActive ? '子智能体正在后台处理，你可以继续在主对话输入…' : '已委派子智能体完成执行。')}</p>`;
+    processHtml = `<details class="trace-disclosure trace-process" data-disclosure-key="process"${openDisclosures.has('process') ? ' open' : ''}><summary>${traceHeadIconHtml('process')}<span class="trace-label${showActivity ? ' is-shimmer' : ''}">${escape(label)}</span><span class="trace-chevron" aria-hidden="true"></span></summary>${body}</details>`;
   }
   if (!thinkingHtml && !processHtml) return '';
   return `<div class="trace-block" data-trace-for="${escape(task.taskId)}" data-live="${isActive ? 'true' : 'false'}">${thinkingHtml}${processHtml}</div>`;

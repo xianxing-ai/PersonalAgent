@@ -2,7 +2,7 @@ import {errorDisplayText} from '../../shared/error-display.js';
 import {mountSessionControls} from '../conversation/session-controls.js';
 import {conflictDecisionMarkup,conflictDecisionPayload} from '../conversation/conflict-decision.js';
 import {mountModelThinkingPicker} from '../conversation/model-thinking-picker.js';
-import {DISPATCH_ACK, answerCardHtml, assistantStatusLabel, createDelegatedDeliveryTracker, delegatedDeliveryHtml, liveFromTranscript, rememberActivity, replaceAnswerCard, replaceTraceBlock, stripProfileMetadata, syncContainerAnswerDisclosures, syncTraceDisclosures, traceBlockHtml} from '../conversation/answer-block.js';
+import {DISPATCH_ACK, answerCardHtml, approvalWaitLabel, assistantStatusLabel, assistantVisualSpec, createDelegatedDeliveryTracker, delegatedDeliveryHtml, liveFromTranscript, rememberActivity, replaceAnswerCard, replaceTraceBlock, stripProfileMetadata, syncContainerAnswerDisclosures, syncTraceDisclosures, traceBlockHtml} from '../conversation/answer-block.js';
 import {assistantThreadActionsHtml, bindAssistantThreadActions, mountAssistantRoster} from '../conversation/assistant-roster-ui.js';
 import {mountFailureRepairCard} from '../conversation/failure-repair-card.js';
 import {createGoalControl} from '../conversation/goal-view.js';
@@ -76,7 +76,7 @@ export function mountWorkspace(root,invoke,escape,{flushBeforeClose}={}){
   let connectorsRequested=true;
   const pendingCancelIds=new Set();
   root.innerHTML=`<section class="workspace focused-workspace">
-    <header class="workspace-titlebar"><span class="workspace-app-title">PersonalAgent</span><span class="spacer"></span>${windowControlsHtml('workspace')}</header>
+    <header class="workspace-titlebar"><span class="workspace-app-title">Synstar</span><span class="spacer"></span>${windowControlsHtml('workspace')}</header>
     <main class="workspace-main"><header class="workspace-top"><strong>悬浮球对话</strong><span class="spacer"></span><button class="icon-btn" id="connectors-toggle" aria-label="显示或隐藏连接器" aria-expanded="true">${icon('connectors')}</button><button class="icon-btn" data-open-settings="settings" aria-label="打开设置">${icon('settings')}</button></header>
     <div class="workspace-layout"><section class="workspace-chat"><p class="workspace-error" id="workspace-error" role="alert"></p><div class="workspace-stage" id="workspace-stage"><div class="workspace-welcome" id="workspace-welcome"><button class="workspace-orb" id="workspace-orb" aria-label="激活助手" aria-pressed="false"><canvas aria-hidden="true"></canvas></button><h1 id="workspace-greeting">从一个想法开始</h1><p id="workspace-intro"></p></div><div class="workspace-conversation" id="workspace-conversation" aria-live="polite"></div></div></section>
       <aside class="connector-board" aria-label="连接器信息"><header><div><h2>连接器</h2></div><button class="icon-btn" id="connectors-refresh" aria-label="刷新连接器">↻</button></header><div id="connector-cards"></div></aside>
@@ -143,12 +143,13 @@ export function mountWorkspace(root,invoke,escape,{flushBeforeClose}={}){
     const turns=(thread.turns??[]).map(turn=>`<article class="assistant-turn">${formatAssistantUserMessage(turn.userText||turn.goal||'',escape)}${answerCardHtml({...turn,resultSummary:turn.replyText}, liveTurns.get(turn.taskId)??publicLiveTranscript(turn.transcript), escape)}</article>`).join('');
     const dispatched=thread.dispatched?`<article class="assistant-turn">${formatAssistantUserMessage(thread.dispatched.goal||'',escape)}${answerCardHtml({...thread.dispatched,resultSummary:thread.dispatched.replyText}, liveTurns.get(thread.dispatched.taskId)??publicLiveTranscript(thread.dispatched.transcript), escape)}</article>`:'';
     const assistantStatus=thread.assistant.status||'idle';
+    const avatarSpec=assistantVisualSpec(thread.assistant);
     const workerSummaryText=workerItems.length?`${workerItems.length} 名工人${activeWorkerCount?` · ${activeWorkerCount} 运行中`:''}`:'暂无工人';
     const workersOpen=activeWorkerCount>0||(workerItems.length>0&&workerItems.length<=3)?' open':'';
     const turnsHtml=(dispatched||turns)
       ?`${dispatched}${turns}`
       :`<div class="assistant-empty"><strong>开始和「${escape(thread.assistant.displayName)}」对话</strong><p>你可以直接在这里发消息，它会自动复用或新建自己的工人来干活。</p></div>`;
-    assistantThread.innerHTML=`<header class="assistant-thread-head"><div class="assistant-thread-identity"><span class="assistant-thread-avatar" data-status="${escape(assistantStatus)}" aria-hidden="true">✳</span><div class="assistant-thread-meta"><div class="assistant-thread-title-row"><strong>${escape(thread.assistant.displayName)}</strong><span class="assistant-status-pill" data-status="${escape(assistantStatus)}">${escape(assistantStatusLabel(assistantStatus))}</span></div><span class="assistant-thread-desc">${escape(thread.assistant.instructions||'只和你、主对话交流，重活交给自己的工人')}</span></div></div><div class="assistant-thread-actions">${assistantThreadActionsHtml(thread.assistant)}<button type="button" class="assistant-action-btn is-stop" data-assistant-stop ${thread.assistant.activeTaskId?'':'disabled'}>停止</button><button type="button" class="assistant-action-btn is-back" data-assistant-back>返回主对话</button></div></header><details class="assistant-workers"${workersOpen}><summary class="assistant-workers-head"><h3>这个助手的工人</h3><span class="assistant-workers-count">${escape(workerSummaryText)}</span><span class="trace-chevron" aria-hidden="true"></span></summary><div class="assistant-workers-body"><p class="assistant-workers-hint">可插话复用已有工人；没有合适工人时助手会自动用 subagent.dispatch 新建。</p>${workers?`<ul class="assistant-worker-list">${workers}</ul>`:'<p class="assistant-workers-empty">还没有派过工人。直接给这个助手下达任务，它会按需创建并管理工人。</p>'}</div></details><div class="assistant-thread-turns">${turnsHtml}</div><form class="assistant-compose" data-assistant-compose><textarea rows="2" aria-label="给这个助手发消息" placeholder="和「${escape(thread.assistant.displayName)}」说话…（Enter 发送，Shift+Enter 换行）"></textarea><button type="submit" class="assistant-send-btn" aria-label="发送" title="发送"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></button></form>`;
+    assistantThread.innerHTML=`<header class="assistant-thread-head"><div class="assistant-thread-identity"><span class="assistant-thread-avatar" data-status="${escape(assistantStatus)}" data-tone="${avatarSpec.tone}" aria-hidden="true">${avatarSpec.svg}</span><div class="assistant-thread-meta"><div class="assistant-thread-title-row"><strong>${escape(thread.assistant.displayName)}</strong><span class="assistant-status-pill" data-status="${escape(assistantStatus)}">${escape(assistantStatusLabel(assistantStatus))}</span></div><span class="assistant-thread-desc">${escape(thread.assistant.instructions||'只和你、主对话交流，重活交给自己的工人')}</span></div></div><div class="assistant-thread-actions">${assistantThreadActionsHtml(thread.assistant)}<button type="button" class="assistant-action-btn is-stop" data-assistant-stop ${thread.assistant.activeTaskId?'':'disabled'}>停止</button><button type="button" class="assistant-action-btn is-back" data-assistant-back>返回主对话</button></div></header><details class="assistant-workers"${workersOpen}><summary class="assistant-workers-head"><h3>这个助手的工人</h3><span class="assistant-workers-count">${escape(workerSummaryText)}</span><span class="trace-chevron" aria-hidden="true"></span></summary><div class="assistant-workers-body"><p class="assistant-workers-hint">可插话复用已有工人；没有合适工人时助手会自动用 subagent.dispatch 新建。</p>${workers?`<ul class="assistant-worker-list">${workers}</ul>`:'<p class="assistant-workers-empty">还没有派过工人。直接给这个助手下达任务，它会按需创建并管理工人。</p>'}</div></details><div class="assistant-thread-turns">${turnsHtml}</div><form class="assistant-compose" data-assistant-compose><textarea rows="2" aria-label="给这个助手发消息" placeholder="和「${escape(thread.assistant.displayName)}」说话…（Enter 发送，Shift+Enter 换行）"></textarea><button type="submit" class="assistant-send-btn" aria-label="发送" title="发送"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></button></form>`;
     const turnsBox=assistantThread.querySelector('.assistant-thread-turns');
     if(turnsBox)turnsBox.scrollTop=turnsBox.scrollHeight;
     for(const button of assistantThread.querySelectorAll('[data-worker-instruct]')){
@@ -231,8 +232,7 @@ export function mountWorkspace(root,invoke,escape,{flushBeforeClose}={}){
   const nativeReasoning=mountModelThinkingPicker(preferences,invoke,report,{readFeedbackRevision:()=>feedbackRevision,clearFeedback:()=>report('')});
   composer.beforeSubmit=async()=>{await nativeReasoning.flush();return sessionControls.flush();};
   composer.onAccepted=token=>sessionControls.submitted(token);
-  const center=mountCommandCenter(root,{sessionRoot,preferences,input:draftInput,invoke,report,escape,onThreadChange:returnToMain});
-  root.querySelector('.cc-thread-scroll').append(assistantRoster);
+  const center=mountCommandCenter(root,{sessionRoot,assistantRoster,switchConversation:sessionControls.switchTo,preferences,input:draftInput,invoke,report,escape,onThreadChange:returnToMain});
   root.querySelector('.cc-rail').append(prohibitionsRoot);
   const goalControl=createGoalControl(invoke,()=>draftInput.value);
   goalControl.button.className='cc-goals';
@@ -241,7 +241,7 @@ export function mountWorkspace(root,invoke,escape,{flushBeforeClose}={}){
   const runtimeControls=mountWorkspaceRuntimeControls(root,invoke,report);
   const actions=root.querySelector('.workspace-composer-actions');
   const runtimeStrip=root.querySelector('.cc-runtime-controls');
-  actions.append(runtimeStrip.querySelector('.cc-live'));
+  actions.querySelector('[data-send]').before(runtimeStrip.querySelector('.cc-live'));
   const more=document.createElement('details');
   const moreLabel=document.createElement('summary');
   moreLabel.textContent='权限与语音设置';
@@ -504,6 +504,7 @@ export function mountWorkspace(root,invoke,escape,{flushBeforeClose}={}){
         const task=entry.value,children=childrenByParent.get(task.taskId)??[];
         const live=liveTurns.get(task.taskId);
         const traceHtml=traceBlockHtml(task,live,children,escape);
+        const awaiting=approvalWaitLabel(task,children);
         const replies=mainChatReplies(task,children,live?.answer);
         const failure=task.bodyWithheld||task.outputTruncated?undefined:task.error?.message;
         const streaming=!isTerminal(task)&&!task.bodyWithheld&&!task.outputTruncated;
@@ -514,10 +515,12 @@ export function mountWorkspace(root,invoke,escape,{flushBeforeClose}={}){
           ?replies.map(text=>`<div class="assistant-message"${streamAttr}>${escape(text)}</div>`).join('')
           :streamedChild
             ?`<div class="assistant-message"${streamAttr}>${escape(streamedChild)}</div>`
-            :isTerminal(task)||task.outputTruncated||task.bodyWithheld?'':delegated
+            :isTerminal(task)||task.outputTruncated||task.bodyWithheld?'':awaiting
+              ?`<div class="assistant-message" role="status">${escape(awaiting)}，请查看下方授权卡。</div>`:delegated
               ?`<div class="assistant-message cc-dispatch-ack"${streamAttr}>${DISPATCH_ACK}</div>`
               :`<div class="assistant-message cc-typing"${streamAttr}>正在回复…</div>`;
-        const locateHtml=failure&&!task.resultSummary?`<div class="locate-block" data-locate-for="${escape(task.taskId)}"><button type="button" class="turn-action" data-locate-id="${escape(task.taskId)}" data-locate-text="${escape(failure)}" aria-label="定位失败原因">定位失败原因</button><div class="locate-result" hidden></div></div>`:'';
+        const hasSourceFrames=Boolean(task.hasCommandDiagnostic)||(typeof failure==='string'&&/(?:\.[cm]?[jt]sx?:\d+|:\d+:\d+|\bat\s+\S+\s*\()/i.test(failure));
+        const locateHtml=failure&&!task.resultSummary?(hasSourceFrames?`<div class="locate-block" data-locate-for="${escape(task.taskId)}"><button type="button" class="turn-action" data-locate-id="${escape(task.taskId)}" data-locate-text="${escape(failure)}" aria-label="定位失败原因">定位失败原因</button><div class="locate-result" hidden></div></div>`:replies.length&&task.state==='failed'?'<p class="notice">子任务已完成，收尾汇总时云端连接偶发异常（已完成的本机操作无需重复提交）。</p>':''):'';
         return `<article class="workspace-turn" data-turn="${escape(task.taskId)}">${task.conflictOnly?'':`<div class="user-message">${escape(task.userMessage||'历史对话')}</div>`}${traceHtml}${bubbles}${locateHtml}<div data-workspace-approvals="${escape(task.taskId)}"></div><div class="response-actions">${!task.conflictOnly?`<button type="button" data-view="${escape(task.taskId)}" title="在对话内查看" aria-label="查看这轮对话">${icon('view')}</button>${replies.length?`<button type="button" data-copy="${escape(task.taskId)}" title="复制回答" aria-label="复制回答">${icon('copy')}</button>`:''}`:''}${task.state==='waiting_reconciliation'?`<p class="notice">${escape(task.reconciliationStatus?.blockedReason??task.reconciliationStatus?.notice??(task.reconciliationStatus?.actionLabel?'仅检查原任务已有回执，不会重新执行原操作；能否结束以检查结果为准。':'当前没有该操作的自动核查入口。'))}</p>${!task.conflictOnly&&task.reconciliationStatus?.actionLabel?`<button type="button" class="turn-action" data-reconcile="${escape(task.taskId)}">${escape(task.reconciliationStatus.actionLabel)}</button>`:''}`:''}${conflictDecisionMarkup(task,escape,true)}</div></article>`;
       }).join('')+delegatedDeliveryHtml(deliveries,escape,'workspace');
       updateConversationTurns(conversation,turnsMarkup,{tasks:data.tasks,pendingCancelIds,cancelSelector:'[data-cancel]',cancelAttribute:'cancel'});
