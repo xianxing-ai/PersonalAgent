@@ -217,7 +217,7 @@ test('launch failure preserves OS code, safe availability detail and an explicit
 test('missing Playwright browser install has an actionable safe reason, not its private launch path',async()=>{
   const f=await fixture({launchError:Error("browserType.launchPersistentContext: Executable doesn't exist at C:\\private-profile\\browser.exe")});try {
     await assert.rejects(f.invoke('open',{url:'https://example.com'}),error=>notStarted('UNSUPPORTED_CAPABILITY')(error)
-      &&error.message.includes('安装 Edge')&&!error.message.includes('private-profile'));
+      &&error.message.includes('请修复 Synstar 浏览器组件')&&!error.message.includes('private-profile'));
     assert.equal(f.host.snapshot().failure.code,'UNSUPPORTED_CAPABILITY');assert.equal(f.checkpoints.size,0);
   }finally{await f.close();}
 });

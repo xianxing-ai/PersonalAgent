@@ -72,7 +72,8 @@ for (const status of [401, 429]) test(`real HTTP ${status} survives Runtime sani
   assert.equal(task.error.retryable, false); assert.equal(requests, 1);
   assert.ok(readCompetitionCloudRequestIdentity(app.runtime, task.taskId).bound.requestId);
   const diagnostic = app.runtime.loadCheckpoint(task.taskId, 'competition-coordination-failure');
-  assert.deepEqual(diagnostic, {version: '1.0', phase: 'initial', kind: 'protocol_error', code: 'EXTERNAL_FAILURE'});
+  assert.deepEqual(diagnostic, {version: '1.0', phase: 'initial', kind: 'protocol_error', code: 'EXTERNAL_FAILURE',
+    response: {stage: 'http_response', httpStatus: status}});
   assert.equal(JSON.stringify({task, diagnostic}).includes('PRIVATE_'), false);
 });
 

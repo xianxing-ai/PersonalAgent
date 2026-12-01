@@ -2,7 +2,7 @@ import {errorDisplayText} from '../../shared/error-display.js';
 import {mountSessionControls} from '../conversation/session-controls.js';
 import {conflictDecisionMarkup,conflictDecisionPayload} from '../conversation/conflict-decision.js';
 import {mountModelThinkingPicker} from '../conversation/model-thinking-picker.js';
-import {DISPATCH_ACK, answerCardHtml, assistantStatusLabel, assistantVisualSpec, createDelegatedDeliveryTracker, delegatedDeliveryHtml, liveFromTranscript, rememberActivity, replaceAnswerCard, replaceTraceBlock, stripProfileMetadata, syncContainerAnswerDisclosures, syncTraceDisclosures, traceBlockHtml} from '../conversation/answer-block.js';
+import {DISPATCH_ACK, answerCardHtml, approvalWaitLabel, assistantStatusLabel, assistantVisualSpec, createDelegatedDeliveryTracker, delegatedDeliveryHtml, liveFromTranscript, rememberActivity, replaceAnswerCard, replaceTraceBlock, stripProfileMetadata, syncContainerAnswerDisclosures, syncTraceDisclosures, traceBlockHtml} from '../conversation/answer-block.js';
 import {assistantThreadActionsHtml, bindAssistantThreadActions, mountAssistantRoster} from '../conversation/assistant-roster-ui.js';
 import {mountFailureRepairCard} from '../conversation/failure-repair-card.js';
 import {createGoalControl} from '../conversation/goal-view.js';
@@ -552,6 +552,7 @@ export function mountWorkspace(root,invoke,escape,{flushBeforeClose}={}){
         const task=entry.value,children=childrenByParent.get(task.taskId)??[];
         const live=liveTurns.get(task.taskId);
         const traceHtml=traceBlockHtml(task,live,children,escape);
+        const awaiting=approvalWaitLabel(task,children);
         const replies=mainChatReplies(task,children,live?.answer);
         const failure=task.hasCommandDiagnostic&&!task.bodyWithheld&&!task.outputTruncated?task.error?.message:undefined;
         const streaming=!isTerminal(task)&&!task.bodyWithheld&&!task.outputTruncated&&!browserExcerptReply(task,children);
@@ -562,10 +563,12 @@ export function mountWorkspace(root,invoke,escape,{flushBeforeClose}={}){
           ?replies.map(text=>`<div class="assistant-message"${streamAttr}>${escape(text)}</div>`).join('')
           :streamedChild
             ?`<div class="assistant-message"${streamAttr}>${escape(streamedChild)}</div>`
-            :isTerminal(task)||task.outputTruncated||task.bodyWithheld?'':delegated
+            :isTerminal(task)||task.outputTruncated||task.bodyWithheld?'':awaiting
+              ?`<div class="assistant-message" role="status">${escape(awaiting)}，请查看下方授权卡。</div>`:delegated
               ?`<div class="assistant-message cc-dispatch-ack"${streamAttr}>${DISPATCH_ACK}</div>`
               :`<div class="assistant-message cc-typing"${streamAttr}>正在回复…</div>`;
-        const locateHtml=failure&&!task.resultSummary?`<div class="locate-block" data-locate-for="${escape(task.taskId)}"><button type="button" class="turn-action" data-locate-id="${escape(task.taskId)}" data-locate-text="${escape(failure)}" aria-label="定位失败原因">定位失败原因</button><div class="locate-result" hidden></div></div>`:'';
+        const hasSourceFrames=Boolean(task.hasCommandDiagnostic)||(typeof failure==='string'&&/(?:\.[cm]?[jt]sx?:\d+|:\d+:\d+|\bat\s+\S+\s*\()/i.test(failure));
+        const locateHtml=failure&&!task.resultSummary?(hasSourceFrames?`<div class="locate-block" data-locate-for="${escape(task.taskId)}"><button type="button" class="turn-action" data-locate-id="${escape(task.taskId)}" data-locate-text="${escape(failure)}" aria-label="定位失败原因">定位失败原因</button><div class="locate-result" hidden></div></div>`:replies.length&&task.state==='failed'?'<p class="notice">子任务已完成，收尾汇总时云端连接偶发异常（已完成的本机操作无需重复提交）。</p>':''):'';
         return `<article class="workspace-turn" data-turn="${escape(task.taskId)}">${task.conflictOnly?'':`<div class="user-message">${escape(task.userMessage||'历史对话')}</div>`}${traceHtml}${bubbles}${locateHtml}<div data-workspace-approvals="${escape(task.taskId)}"></div><div class="response-actions">${!task.conflictOnly?`<button type="button" data-view="${escape(task.taskId)}" title="在对话内查看" aria-label="查看这轮对话">${icon('view')}</button>${replies.length?`<button type="button" data-copy="${escape(task.taskId)}" title="复制回答" aria-label="复制回答">${icon('copy')}</button>`:''}`:''}${task.state==='waiting_reconciliation'?`<p class="notice">${escape(task.reconciliationStatus?.blockedReason??task.reconciliationStatus?.notice??(task.reconciliationStatus?.actionLabel?'仅检查原任务已有回执，不会重新执行原操作；能否结束以检查结果为准。':'当前没有该操作的自动核查入口。'))}</p>${!task.conflictOnly&&task.reconciliationStatus?.actionLabel?`<button type="button" class="turn-action" data-reconcile="${escape(task.taskId)}">${escape(task.reconciliationStatus.actionLabel)}</button>`:''}`:''}${conflictDecisionMarkup(task,escape,true)}</div></article>`;
       }).join('')+delegatedDeliveryHtml(deliveries,escape,'workspace');
       updateConversationTurns(conversation,turnsMarkup,{tasks:data.tasks,pendingCancelIds,cancelSelector:'[data-cancel]',cancelAttribute:'cancel'});

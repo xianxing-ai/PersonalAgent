@@ -34,7 +34,7 @@ export function capabilityContext(input: {
   // Literal host-owned semantics, never copied from a tool schema description or
   // external result. Presence success and per-tool authorization are separate.
   const computerAccess=input.profile==='huawei_ict_agentarts'
-    &&(ready.has(JSON.stringify(['computer.request_access','1.0.0']))||candidates.has(JSON.stringify(['computer.request_access','1.0.0'])))?{
+    &&input.registered.some(item=>item.name==='computer.request_access'&&item.version==='1.0.0')?{
       toolName:'computer.request_access',toolVersion:'1.0.0',
       successfulStates:['policy_allowed','presence_confirmed'],
       authorizationGrantedFalseMeans:'This access step succeeded but does not grant permission to later tools; Runtime and Policy authorize each later tool separately.',

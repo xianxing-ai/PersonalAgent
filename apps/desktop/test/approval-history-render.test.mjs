@@ -58,6 +58,7 @@ test('admin loads redacted history by explicit pages and rereads after approval'
   const {mountAdmin} = await import('../src/features/admin/view.js');
   const nodes = new Map(['.admin-bar', '#admin-close', 'nav', '#admin-search', '.advanced-nav',
     '.main', '#page-title', '#connection', '#content', '#error'].map(key => [key, element()]));
+  Object.assign(nodes.get('.main'), {ownerDocument: document, append() {}});
   nodes.get('#admin-search').value = '';
   nodes.get('.advanced-nav').open = false;
   const controls = new Map();
