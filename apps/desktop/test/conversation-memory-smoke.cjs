@@ -17,11 +17,12 @@ const {closeDesktop,trackOwnedDesktop}=require('../../../tests/manual/agentarts/
   const panel='desktop-panel',workspace='desktop-workspace',archive='desktop-panel:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
   const session=(id,surface,title,archived)=>({id,surface,title,archived,createdAt:stamp,draft:''});
   const message=(id,conversationId,text)=>({id,conversationId,text,sessionId:'fixture',role:'user',createdAt:stamp,surface:'panel'});
-  const baseline=process.env.PA_CONTEXT_MEMORY_BENCHMARK==='1';
+  const size=process.env.PA_CONTEXT_MEMORY_BENCHMARK==='100000'?100000:process.env.PA_CONTEXT_MEMORY_BENCHMARK==='1'?10000:0;
+  const benchmark=size>0;
   const sessions=[session(panel,'panel','当前会话',false),session(workspace,'workspace','工作台',false),
     session(archive,'panel','归档研发',true)];
   const messages=[message('m1',panel,'SQLite 当前笔记'),message('m2',archive,'SQLite 旧会话 <img>')];
-  if(baseline)for(let i=0;i<100;i++){
+  if(benchmark)for(let i=0;i<size/100;i++){
     const id='desktop-panel:aaaaaaaa-aaaa-4aaa-8aaa-'+String(i).padStart(12,'0');
     sessions.push(session(id,'panel','基准会话 '+i,true));
     for(let j=0;j<100;j++){
@@ -30,7 +31,7 @@ const {closeDesktop,trackOwnedDesktop}=require('../../../tests/manual/agentarts/
   }
   const historyFile=join(userData,'conversations.json');
   writeFileSync(historyFile,JSON.stringify({version:4,turns:[],preferences:[],sessions,activeSessions:{panel,workspace},messages}));
-  if(baseline){
+  if(benchmark){
     const {Conversations}=await import('../electron/conversations.js');
     const original=new Conversations(historyFile);
     try {original.addLiveMessage(message('extra',panel,'用于触发会话库迁移的独立消息'));}
@@ -62,7 +63,7 @@ const {closeDesktop,trackOwnedDesktop}=require('../../../tests/manual/agentarts/
     await admin.waitForURL(/mode=admin/);
     const nav=admin.locator('.side [data-page="memory"]');
     if(await nav.getAttribute('aria-current')!=='page')await nav.click();
-    const measureHistory=()=>admin.evaluate(async count=>{
+    const measureHistory=()=>admin.evaluate(async ({count,size})=>{
         const form=document.querySelector('[data-history-search]');
         const button=form.querySelector('button');
         const results=document.querySelector('[data-history-results]');
@@ -84,12 +85,12 @@ const {closeDesktop,trackOwnedDesktop}=require('../../../tests/manual/agentarts/
         }
         const coldMs=await measure('loaditem0',1);
         const warm=[];
-        for(let i=0;i<count;i++)warm.push(await measure(i%5===0?'记录':'loaditem'+((i*47)%10000),i%5===0?10:1));
+        for(let i=0;i<count;i++)warm.push(await measure(i%5===0?'记录':'loaditem'+((i*47)%size),i%5===0?10:1));
         warm.sort((a,b)=>a-b);
         const percentile=p=>Math.round(warm[Math.ceil(warm.length*p)-1]*100)/100;
         return {coldMs:Math.round(coldMs*100)/100,p50Ms:percentile(.5),p95Ms:percentile(.95),p99Ms:percentile(.99)};
-    },200);
-    if(baseline)console.log(JSON.stringify({path:'Desktop form through IPC to rendered results',
+    },{count:200,size});
+    if(benchmark)console.log(JSON.stringify({path:'Desktop form through IPC to rendered results',
       documents:messages.length+1,queries:200,...await measureHistory()}));
     const recall=await admin.evaluate(()=>window.desktop.invoke('memory.history.search',{query:'SQLite'}));
     assert.equal(recall.ok,true,recall.error);
@@ -104,16 +105,16 @@ const {closeDesktop,trackOwnedDesktop}=require('../../../tests/manual/agentarts/
       assert.equal(initial.value.mode,'disabled');
       const indexingStarted=Date.now();
       await admin.getByRole('button',{name:'启用或恢复索引'}).click();
-      const expires=Date.now()+60000;
+      const expires=Date.now()+(size>10000?240000:60000);
       let ready;
       while(Date.now()<expires) {
         const result=await admin.evaluate(()=>window.desktop.invoke('memory.history.index.status'));
-        if(result.ok&&result.value.phase==='idle'&&result.value.archived===(baseline?101:1)){ready=result.value;break;}
+        if(result.ok&&result.value.phase==='idle'&&result.value.archived===size/100+1){ready=result.value;break;}
         if(!result.ok||result.value.phase==='error')throw Error('Background history index did not start: '+JSON.stringify(result));
         await new Promise(resolve=>setTimeout(resolve,100));
       }
       assert.ok(ready,'Background history index did not settle');
-      if(baseline)console.log(JSON.stringify({path:'Desktop encrypted background index',documents:messages.length+1,
+      if(benchmark)console.log(JSON.stringify({path:'Desktop encrypted background index',documents:messages.length+1,
         buildMs:Date.now()-indexingStarted,queries:200,...await measureHistory()}));
       await admin.getByRole('button',{name:'暂停索引'}).click();
       await admin.getByText('后台索引已暂停。',{exact:false}).waitFor();
