@@ -1,5 +1,11 @@
 # 当前接口目录与冻结登记
 
+## Context V2 全历史后台索引（provisional）
+
+受信管理设置可显式启用本机加密索引，支持当前和归档会话、分批检查点、暂停、恢复和清除。
+按会话快照校对已提交的 Desktop 与 Runtime 消息，交付结果前仍读回原件。
+后台索引默认关闭，不增加云端记忆权限。见[实现与设计](../context-memory-v2/V2_BACKGROUND_INDEXER_DESIGN.md)。
+
 ## 2026-11-26 Context V2 Desktop 来源接线（provisional）
 
 Competition 设置页通过受信主窗口操作 `memory.history.search` 检索本机跨会话历史。
