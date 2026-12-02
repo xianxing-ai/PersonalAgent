@@ -40,7 +40,8 @@ test('F01 commits the original bounded plan through actual subagent.dispatch and
     competitionToolExports:tools.map(tool=>({toolName:tool.descriptor.name,toolVersion:'1.0.0',exportPolicyVersion:'synthetic',accepts:()=>true,project:({result})=>result}))});
   t.after(async()=>{app.close();await rm(directory,{recursive:true,force:true});});const client=new Client(app);await client.connect();
   const parent=await client.call('task.submit',{goal:'F01 original instruction',conversationId:'synthetic-chat'},{idempotencyKey:'f01-original-user',timeoutMs:120000});
-  let graph;const end=Date.now()+20000;while(Date.now()<end){
+  // The full SQLite and nested-dispatch path can exceed 20 seconds on Windows CI.
+  let graph;const end=Date.now()+60_000;while(Date.now()<end){
     for(const approval of app.runtime.listApprovals({state:'pending',limit:100}).items)await client.call('authorization.respond',{approvalId:approval.approvalId,expectedRevision:approval.revision,decision:'allow_once'});
     [graph]=app.readSubagentTasks(parent.taskId);if(graph&&app.activeTaskCount===0&&['succeeded','failed','waiting_reconciliation','cancelled'].includes(graph.state))break;
     await new Promise(resolve=>setTimeout(resolve,5));}

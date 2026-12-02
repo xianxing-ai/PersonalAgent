@@ -68,7 +68,7 @@ test('F10 keeps research metadata distinct, uses the original 200-character know
       toolVersion:tool.descriptor.version,exportPolicyVersion:'synthetic',accepts:()=>true,project:({result})=>result}))]});knowledge.bindApplication(app);
   t.after(async()=>{app.close();models.dispose();publicTools.close();await rm(directory,{recursive:true,force:true});});
   async function run(id){const client=new Client(app);await client.connect();const parent=await client.call('task.submit',{goal:'Synthetic F10 comparison',conversationId:id},{idempotencyKey:id,timeoutMs:120000});
-    let graph;const end=Date.now()+20000;while(Date.now()<end){for(const approval of app.runtime.listApprovals({state:'pending',limit:100}).items)
+    let graph;const end=Date.now()+60_000;while(Date.now()<end){for(const approval of app.runtime.listApprovals({state:'pending',limit:100}).items)
       await client.call('authorization.respond',{approvalId:approval.approvalId,expectedRevision:approval.revision,decision:'allow_once'});
       [graph]=app.readSubagentTasks(parent.taskId);if(graph&&app.activeTaskCount===0&&['succeeded','failed','waiting_reconciliation'].includes(graph.state))return graph;
       await new Promise(resolve=>setTimeout(resolve,5));}throw Error('F10 graph did not settle');}
