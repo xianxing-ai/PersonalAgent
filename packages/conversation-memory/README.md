@@ -28,3 +28,14 @@ npm run test --workspace=@personal-agent/conversation-memory
 
 测试通过合成历史和测试专用加密端口覆盖迁移、重启、并发失效、版本冲突、
 篡改、删除及加解密异常。接口目前处于 provisional 阶段，Desktop 装配和真实云端验收由后续阶段交付。
+
+## 本地检索
+
+`ConversationEpisodeIndex.search` 可接收受信宿主提供的本地 embedding 端口及带模型版本的
+片段向量。混合检索融合 BM25 和余弦相似度，仅为本地主助手计算查询向量。模型版本或维度
+不同的向量不参与相似度计算。每条命中交付前复核原始来源。
+
+每个索引最多同时等待一个向量调用，查询最多等 150 ms 且受原截止时间约束。端口报错、超出
+向量等待限额或仍在处理旧查询时，使用关键词结果。用户取消或查询到期立即结束本次搜索。
+Desktop 当前生产设置仍使用本地关键词查询。用量与质量的复验命令见
+[检索基准](../../tests/context-memory-benchmark/README.md)。
