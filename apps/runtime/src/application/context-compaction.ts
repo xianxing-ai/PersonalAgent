@@ -3,6 +3,8 @@ import {isDeepStrictEqual} from 'node:util';
 import {MAX_COORDINATION_INITIAL_QUERY_BYTES,ProtocolError} from '@personal-agent/contracts';
 import {MAX_AGENTARTS_TRANSPORT_BYTES} from '@personal-agent/contracts/agentarts-transport';
 import type {CoordinationGoalTokenBudget} from './context-binding.js';
+import type {SummaryKey,SummarySegment} from '@personal-agent/conversation-memory';
+import {validateStructuredSummary} from './structured-context-summary.js';
 
 export const CONTEXT_COMPACTION_CHECKPOINT = 'conversation-compaction:v1';
 export const CONTEXT_COMPACTION_COMMAND = 'conversation-compaction-command:v1';
@@ -62,6 +64,8 @@ export interface ContextSummaryRequest {
 export interface RuntimeContextCompactionOptions {
   readonly policy:ContextCompactionPolicy;
   readonly modelConfigurationRef:string;
+  readonly summaryFormat?:'structured-v2';
+  readonly persistence?:ContextSummaryPersistence;
   readonly summarize:(request:ContextSummaryRequest)=>Promise<string>;
   readonly assertCurrent:(scope:ContextCompactionScope)=>void;
   /** Native subagent conversations use Runtime's own synchronous snapshot. */
@@ -78,6 +82,7 @@ export interface ContextCompactionReceipt {
   /** Includes verbatim originals removed from summary input; older receipts summarized the entire prefix. */
   readonly prefixCount?:number;
   readonly version:1;
+  readonly summaryFormat?:'structured-v2';
   readonly taskId:string;
   readonly conversationId:string;
   readonly cutoff:string;
@@ -106,6 +111,8 @@ export interface ContextCompactionOptions {
   readonly scope:ContextCompactionScope;
   readonly policy:ContextCompactionPolicy;
   readonly modelConfigurationRef:string;
+  readonly summaryFormat?:'structured-v2';
+  readonly persistence?:ContextSummaryPersistence;
   readonly goalTokenBudget?:CoordinationGoalTokenBudget;
   /** Synchronous original-source read, including current withholding/deletion filters. */
   readonly readSnapshot:()=>ContextCompactionSnapshot;
@@ -117,6 +124,16 @@ export interface ContextCompactionOptions {
   readonly saveCheckpoint:(receipt:ContextCompactionReceipt)=>void;
   readonly loadCheckpoint?:()=>unknown;
   readonly now?:()=>number;
+}
+export interface ContextSummaryIdentity {
+  readonly conversationId:string;
+  readonly sourceDigest:string;
+  readonly key:SummaryKey;
+}
+export interface ContextSummaryPersistence {
+  read(scope:ContextCompactionScope,identity:ContextSummaryIdentity):Promise<readonly SummarySegment[]|undefined>;
+  save(scope:ContextCompactionScope,identity:ContextSummaryIdentity,segments:readonly SummarySegment[]):Promise<void>;
+  assertCurrent(scope:ContextCompactionScope,identity:ContextSummaryIdentity):void;
 }
 export interface ContextCompactionCache {
   readonly binding:string;
@@ -287,10 +304,11 @@ export function segmentSummarizableContext(messages:readonly CompactableContextM
 function baseReceipt(options:ContextCompactionOptions,current:ContextCompactionSnapshot,tail:readonly CompactableContextMessage[]) {
   return {version:1 as const,taskId:options.scope.taskId,conversationId:options.scope.conversationId,cutoff:options.scope.cutoff,
     deadline:options.scope.deadline,configurationRef:current.configurationRef,modelConfigurationRef:options.modelConfigurationRef,
+    ...(options.summaryFormat===undefined?{}:{summaryFormat:options.summaryFormat}),
     policy:structuredClone(options.policy),goalFrameDigest:hash(options.compile([])),sourceDigest:hash(current.messages),
     sourceCount:current.messages.length,prefixCount:current.messages.length-tail.length,sourceTasks:sourceTasks(current.messages),tailDigest:hash(tail)};
 }
-/** Performs one bounded pass. Summary text remains untrusted, process-local data. */
+/** Performs one bounded pass. Structured summary text may be stored by the trusted host. */
 export async function compactConversationContext(options:ContextCompactionOptions, regroup=false):Promise<ContextCompactionResult> {
   validatePolicy(options.policy);
   if(!validText(options.modelConfigurationRef)||!validText(options.scope.taskId)||!validText(options.scope.conversationId)
@@ -304,8 +322,13 @@ export async function compactConversationContext(options:ContextCompactionOption
   active();
   const original=snapshot(options),before=measure(options.compile(original.messages),options.goalTokenBudget);
   const cacheBinding=hash([options.cacheConversationId??options.scope.conversationId,
-    original.configurationRef,options.modelConfigurationRef,options.policy,'verbatim-constraints:v2']);
-  const previous=regroup?undefined:options.previous;
+    original.configurationRef,options.modelConfigurationRef,options.policy,'verbatim-constraints:v2',
+    ...(options.summaryFormat===undefined?[]:[options.summaryFormat])]);
+  const persistence=options.persistence;
+  if(persistence&&options.summaryFormat!=='structured-v2')
+    throw new ProtocolError('INVALID_ARGUMENT','Persistent summaries require structured compaction');
+  // A durable receipt must use the same segment boundaries after restart.
+  const previous=regroup||persistence?undefined:options.previous;
   const validCache=previous?.binding===cacheBinding&&previous.prefixCount>0
     &&previous.prefixDigest===hash(original.messages.slice(0,previous.prefixCount));
   const modern=options.policy.retainTurns!==undefined;
@@ -383,37 +406,67 @@ export async function compactConversationContext(options:ContextCompactionOption
   }
   const cachedCount=validCache&&previous.prefixCount<=boundary&&(modern||reuse)?previous.summaries.length:0;
   const segments=plan(prefix,cachedCount?previous:undefined);
+  const persistenceIdentity:ContextSummaryIdentity={
+    conversationId:options.cacheConversationId??options.scope.conversationId,sourceDigest:base.sourceDigest,
+    key:{goalDigest:base.goalFrameDigest,modelRef:hash(base.modelConfigurationRef),
+      policyVersion:hash([base.configurationRef,base.policy,base.summaryFormat,regroup,segments.map(segment=>segment.rangeDigest)])}
+  };
+  const assertPersistentSource=()=>{
+    if(persistence)assertSynchronous(persistence.assertCurrent(options.scope,persistenceIdentity));
+  };
   const assertSource=()=>{
     active();validatePolicy(options.policy);
     const current=snapshot(options);
     if(!isDeepStrictEqual(base,baseReceipt(options,current,current.messages.slice(boundary)))
       ||!isDeepStrictEqual(before,measure(options.compile(current.messages),options.goalTokenBudget)))conflict();
     if(saved!==undefined&&!isDeepStrictEqual(saved,options.loadCheckpoint?.()))conflict();
+    assertPersistentSource();
   };
   const summaries:string[]=cachedCount?[...previous!.summaries]:[],ranges:ContextCompactionReceipt['segments'][number][]=
     cachedCount?structuredClone([...previous!.segments]):[];
+  const restored=persistence?await awaitContextCompactionScope(options.scope,
+    ()=>persistence.read(options.scope,persistenceIdentity),options.now):undefined;
+  if(restored&&restored.length!==segments.length)conflict();
+  const durableSegments:SummarySegment[]=[];
   for(const segment of segments.slice(cachedCount)) {
     assertSource();
+    const firstIdentityDigest=identity(segment.messages[0]!);
+    const lastIdentityDigest=identity(segment.messages.at(-1)!);
+    const durable=restored?.[segment.index];
+    if(durable&&(durable.rangeDigest!==segment.rangeDigest||durable.firstMessageDigest!==firstIdentityDigest
+      ||durable.lastMessageDigest!==lastIdentityDigest))conflict();
     let checked=false;
-    const text=await awaitContextCompactionScope(options.scope,()=>options.summarize({scope:options.scope,segment:structuredClone(segment),
+    const text=durable?.content??await awaitContextCompactionScope(options.scope,()=>options.summarize({scope:options.scope,segment:structuredClone(segment),
       authorizationSource:{configurationRef:base.configurationRef,sourceDigest:base.sourceDigest,sourceCount:base.sourceCount,
         tailDigest:base.tailDigest,goalFrameDigest:base.goalFrameDigest},
       maxSummaryCharacters:regroup?Math.max(1,Math.floor(options.policy.maxSummaryCharacters/2)):options.policy.maxSummaryCharacters,
       assertBeforeSend:()=>{assertSource();checked=true;}}),options.now);
     assertSource();
-    if(!checked)throw new ProtocolError('UNSUPPORTED_CAPABILITY','Summarizer did not attest a final synchronous source guard');
+    if(!durable&&!checked)throw new ProtocolError('UNSUPPORTED_CAPABILITY','Summarizer did not attest a final synchronous source guard');
     if(!validText(text)||text.length>options.policy.maxSummaryCharacters)
       throw new ProtocolError('INVALID_ARGUMENT','Conversation summary exceeds its output bound');
+    if(options.summaryFormat==='structured-v2')validateStructuredSummary(text,segment.messages);
     summaries.push(text);
-    ranges.push({index:segment.index,rangeDigest:segment.rangeDigest,firstIdentityDigest:identity(segment.messages[0]!),
-      lastIdentityDigest:identity(segment.messages.at(-1)!),sourceCharacters:JSON.stringify(segment.messages).length,
+    if(persistence)durableSegments.push({rangeDigest:segment.rangeDigest,firstMessageDigest:firstIdentityDigest,
+      lastMessageDigest:lastIdentityDigest,content:text});
+    ranges.push({index:segment.index,rangeDigest:segment.rangeDigest,firstIdentityDigest,
+      lastIdentityDigest,sourceCharacters:JSON.stringify(segment.messages).length,
       summaryDigest:hash(text),summaryCharacters:text.length});
   }
   const messages=[...assemble(prefix,summaries,segments),...tail],after=measure(options.compile(messages),options.goalTokenBudget);
+  const saveDurable=async()=>{
+    if(persistence&&!restored) {
+      assertSource();
+      await awaitContextCompactionScope(options.scope,()=>persistence.save(options.scope,persistenceIdentity,durableSegments),options.now);
+      assertSource();
+    }
+  };
   if(modern&&!regroup&&segments.length>1
     &&!fits(after,options.policy.targetCharacters,goalFraction)
-    &&fits(required,options.policy.targetCharacters,goalFraction))
+    &&fits(required,options.policy.targetCharacters,goalFraction)) {
+    await saveDurable();
     return compactConversationContext(options,true);
+  }
   if(after.characters>=before.characters||(after.tokens.state==='measured'&&before.tokens.state==='measured'
     &&after.tokens.inputTokens>=before.tokens.inputTokens))
     throw new ProtocolError('INVALID_ARGUMENT','Conversation summary made no measurable progress');
@@ -424,6 +477,8 @@ export async function compactConversationContext(options:ContextCompactionOption
   const receipt:ContextCompactionReceipt={...base,segments:ranges,summaryDigest:hash(summaries),budget:{before,after}};
   assertSource();
   if(saved!==undefined&&!isDeepStrictEqual(saved,receipt))conflict();
+  await saveDurable();
+  assertSource();
   assertSynchronous(options.saveCheckpoint(structuredClone(receipt)));
   // The checkpoint stores metadata only. A restart must revalidate all sources;
   // differing regenerated text cannot replace the original compiled binding.
@@ -434,9 +489,10 @@ export async function compactConversationContext(options:ContextCompactionOption
       ||!isDeepStrictEqual(before,measure(options.compile(current.messages),options.goalTokenBudget))
       ||!isDeepStrictEqual(after,measure(options.compile(messages),options.goalTokenBudget))
       ||(options.loadCheckpoint!==undefined&&!isDeepStrictEqual(receipt,options.loadCheckpoint())))conflict();
+    assertPersistentSource();
   };
   assertCommitted();
-  options.remember?.({binding:cacheBinding,prefixDigest:hash(prefix),prefixCount:prefix.length,
+  if(!persistence)options.remember?.({binding:cacheBinding,prefixDigest:hash(prefix),prefixCount:prefix.length,
     summaries:structuredClone(summaries),segments:structuredClone(ranges),
     sourceRanges:segments.map(({sourceStart,sourceEnd})=>({sourceStart,sourceEnd}))});
   return {state:'compacted',messages:structuredClone(messages),receipt:structuredClone(receipt),assertCurrent:assertCommitted};

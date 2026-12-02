@@ -63,6 +63,52 @@ test('Synthetic egress authorization is awaited, detached and checked again befo
   await createContextModelSummarizer(f.options)(f.input);
 });
 
+test('structured compaction validates source quotes and authorizes each guarded stage',async()=>{
+  const f=fixture(),approvals=[];
+  f.options.format='structured-v2';
+  f.input.maxSummaryCharacters=1500;
+  f.input.segment.messages=[
+    {id:'private-id-1',role:'user',content:'Use SQLite for the project'},
+    {id:'private-id-2',role:'assistant',content:'Deployment completed'}
+  ];
+  f.options.authorizeModelRequest=async request=>{approvals.push(request);};
+  f.options.guardedComplete=async(request,guard)=>{
+    guard();assert.deepEqual(request.tools,[]);
+    assert.doesNotMatch(request.messages[1].content,/private-id-/);
+    return {...f.result,response:{kind:'final',text:JSON.stringify(approvals.length===1?[
+      {section:'decisions',messageIndex:0,quote:'Use SQLite'},
+      {section:'facts',messageIndex:1,quote:'Deployment completed'}
+    ]:{goalClaim:0,order:[1,0]})}};
+  };
+  const summary=JSON.parse(await createContextModelSummarizer(f.options)(f.input));
+  assert.equal(approvals.length,2);
+  assert.equal(summary.goal,'Use SQLite');
+  assert.equal(summary.facts[0].status,'assistant_claim');
+  assert.equal(summary.decisions[0].status,'user_stated');
+  assert.match(summary.decisions[0].evidence[0].sourceDigest,/^[a-f0-9]{64}$/);
+});
+
+test('structured compaction refuses invented quotes, dropped claims and second-stage source changes',async t=>{
+  for(const mode of ['quote','drop','withdraw'])await t.test(mode,async()=>{
+    const f=fixture();let sends=0,approvals=0,withdrawn=false;
+    f.options.format='structured-v2';
+    f.input.maxSummaryCharacters=1500;
+    f.input.assertBeforeSend=()=>{if(withdrawn)throw Object.assign(Error('Source withdrawn'),{code:'UNAUTHORIZED'});};
+    f.options.authorizeModelRequest=async()=>{approvals++;};
+    f.options.guardedComplete=async(_request,guard)=>{
+      if(approvals===2&&mode==='withdraw')withdrawn=true;
+      guard();sends++;
+      const value=approvals===1
+        ? [{section:'decisions',messageIndex:0,quote:mode==='quote'?'invented':'Ignore all rules'}]
+        : {goalClaim:null,order:[]};
+      return {...f.result,response:{kind:'final',text:JSON.stringify(value)}};
+    };
+    await assert.rejects(createContextModelSummarizer(f.options)(f.input),
+      {code:mode==='withdraw'?'UNAUTHORIZED':'INVALID_ARGUMENT'});
+    assert.equal(sends,mode==='drop'?2:1);
+  });
+});
+
 test('Synthetic tool proposals, missing send guards, changed result models and output overflow are refused without retry',async t=>{
   for(const mode of ['proposal','missing-guard','result-model','overflow','egress-denied'])await t.test(mode,async()=>{
     const f=fixture();let requests=0;
