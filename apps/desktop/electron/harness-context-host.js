@@ -9,7 +9,7 @@ const hash=value=>createHash('sha256').update(value).digest('hex');
 
 /** Main-process composition only. Neither a model nor a renderer can enable this. */
 export function createDesktopHarnessContextHost({readConfiguration,modelApi,getApplication,resolveConversation,
-  readSnapshot,confirmExport,createModelSummarizer,now=Date.now}={}) {
+  readSnapshot,confirmExport,createModelSummarizer,openMemory,now=Date.now}={}) {
   let active=true;
   const configuration=validateContextConfiguration(readConfiguration?.()??{enabled:false});
   const configurationDigest=hash(JSON.stringify(configuration));
@@ -22,6 +22,7 @@ export function createDesktopHarnessContextHost({readConfiguration,modelApi,getA
     ||typeof getApplication!=='function'||typeof resolveConversation!=='function'||typeof readSnapshot!=='function'
     ||typeof confirmExport!=='function')unavailable();
   const {modelId,configurationRef,maxOutputTokens,policy}=configuration;
+  const summaryFormat=configuration.structuredEnabled?'structured-v2':undefined;
   const selected=modelApi.snapshot().models.find(model=>model.id===modelId&&model.configurationRef===configurationRef&&model.available===true);
   const model=modelApi.getModelGateway(modelId,configurationRef);
   // Constructing a port does not contact an endpoint; unsupported factories fail closed.
@@ -42,6 +43,8 @@ export function createDesktopHarnessContextHost({readConfiguration,modelApi,getA
     if(application.readPrivateTaskBinding?.(scope.taskId)!==undefined
       ||application.runtime.loadCheckpoint(scope.taskId,'private-memory:consumption:v1')!==undefined)denied();
   };
+  const memory=configuration.persistentCacheEnabled?openMemory?.(assertCurrent):undefined;
+  if(configuration.persistentCacheEnabled&&!memory?.persistence)unavailable();
   const summarize=async input=>{
     assertCurrent(input.scope);
     const source=input.authorizationSource;
@@ -53,6 +56,7 @@ export function createDesktopHarnessContextHost({readConfiguration,modelApi,getA
       cutoff:input.scope.cutoff,source}));
     const assertSourceBinding=()=>{assertCurrent(input.scope);if(JSON.stringify(input.authorizationSource)!==sourceBinding)denied();};
     const summarizeWithModel=createModelSummarizer({model,configurationRef,maxOutputTokens,now,assertModelConfiguration:assertConfiguration,
+      ...(summaryFormat?{format:summaryFormat}:{}),
       authorizeModelRequest:async(request,scope)=>{
         assertSourceBinding();
         const payload={purpose:'conversation_history_summary',destination,request:{messages:structuredClone(request.messages),
@@ -72,7 +76,10 @@ export function createDesktopHarnessContextHost({readConfiguration,modelApi,getA
     return summarizeWithModel(input);
   };
   return {snapshot:state,runtimeHooks:{policy:structuredClone(policy),modelConfigurationRef:modelId+'@'+configurationRef,summarize,assertCurrent,
+    ...(summaryFormat?{summaryFormat}:{}),
+    ...(memory?{persistence:memory.persistence}:{}),
     readSnapshot:(scope,maxMessages)=>{assertCurrent(scope);return readSnapshot(scope,maxMessages);}},
+    invalidateCache:(conversationId,reason)=>memory?.invalidate(conversationId,reason),
     preflight:(goal,prepared,messages,compile)=>{
       assertConfiguration();compile(goal,prepared,[]);
       try{return compile(goal,prepared,messages);}catch(error){
@@ -84,5 +91,5 @@ export function createDesktopHarnessContextHost({readConfiguration,modelApi,getA
         // Actual summary text and final budget are checked by Runtime, after consent.
         return tail;
       }
-    },dispose:()=>{active=false;}};
+    },dispose:()=>{if(active){active=false;memory?.close();}}};
 }

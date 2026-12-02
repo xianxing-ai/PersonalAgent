@@ -11,6 +11,7 @@ import {openConversationMemory} from '@personal-agent/conversation-memory';
 import {compactConversationContext,segmentConversationContext} from '../dist/application/context-compaction.js';
 import {buildStructuredSummary} from '../dist/application/structured-context-summary.js';
 import {createContextSummaryPersistence} from '../dist/application/context-summary-persistence.js';
+import {bindF27ContextSourceMap} from '../dist/application/f27-context-source-map.js';
 import {Client} from '@personal-agent/client';
 import {createRuntimeApplication,createAgentArtsRuntimeApplication,createRuntimeSubagentDispatchTool,
   CONTEXT_COMPACTION_CHECKPOINT} from '../dist/application.js';
@@ -129,10 +130,11 @@ test('structured compaction restores verified segments after store restart witho
     }],request.segment.messages));
   }});
   Object.assign(f.policy,{maxSummaryCharacters:1200,maxCharacters:10000,triggerCharacters:8000,targetCharacters:4000});
-  const persistence=()=>createContextSummaryPersistence({store,readSource:(_scope,identity)=>{
-    if(!source)source=store.writer.bindSource({...identity,expectedGeneration:0,indexedAtMs:1});
+  let sourceVersion='original';
+  const persistence=()=>({...createContextSummaryPersistence({store,readSource:(_scope,identity)=>{
+    if(!source)source=store.writer.bindSource({...identity,expectedGeneration:store.reader.readSourceState(identity.conversationId).generation,indexedAtMs:1});
     return source;
-  }});
+  }}),sourceVersion:()=>sourceVersion});
   const initial=await compactConversationContext({...f.options,persistence:persistence()});
   assert.equal(initial.state,'compacted');
   assert.equal(initial.receipt.summaryFormat,'structured-v2');
@@ -145,10 +147,24 @@ test('structured compaction restores verified segments after store restart witho
   assert.equal(modelCalls,calls);
   assert.deepEqual(restored.messages,initial.messages);
   assert.deepEqual(restored.receipt,initial.receipt);
+  const mapping=bindF27ContextSourceMap({source:f.source.messages,assembled:restored.messages,selected:restored.messages,receipt:restored.receipt});
+  assert.equal(mapping.sourceDigest,restored.receipt.sourceDigest);
+  sourceVersion='edited-and-restored';
+  assert.throws(()=>restored.assertCurrent(),{code:'REVISION_CONFLICT'});
+  await assert.rejects(compactConversationContext({...f.options,persistence:persistence()}),{code:'REVISION_CONFLICT'});
+  sourceVersion='original';
   store.writer.invalidateSource(source,'withdrawn',2);
   assert.throws(()=>restored.assertCurrent(),{code:'REVISION_CONFLICT'});
   await assert.rejects(compactConversationContext({...f.options,persistence:persistence()}),/source changed/);
   assert.equal(modelCalls,calls);
+  sourceVersion='edited-and-restored';
+  source=undefined;
+  f.saved.value=undefined;
+  const fresh=await compactConversationContext({...f.options,persistence:persistence()});
+  assert.equal(fresh.receipt.sourceDigest,initial.receipt.sourceDigest);
+  assert.notEqual(fresh.receipt.sourceVersionDigest,initial.receipt.sourceVersionDigest);
+  assert.ok(modelCalls>calls);
+  assert.throws(()=>restored.assertCurrent(),{code:'REVISION_CONFLICT'});
 });
 
 test('Synthetic pass leaves a small history unchanged without summarization or a checkpoint',async()=>{

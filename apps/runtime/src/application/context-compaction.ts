@@ -79,6 +79,7 @@ interface CompactionMeasurement {
     contextTokens:number;reservedOutputTokens:number};
 }
 export interface ContextCompactionReceipt {
+  readonly sourceVersionDigest?:string;
   /** Includes verbatim originals removed from summary input; older receipts summarized the entire prefix. */
   readonly prefixCount?:number;
   readonly version:1;
@@ -131,8 +132,10 @@ export interface ContextSummaryIdentity {
   readonly key:SummaryKey;
 }
 export interface ContextSummaryPersistence {
+  sourceVersion?(scope:ContextCompactionScope,conversationId:string,messages:readonly CompactableContextMessage[]):string;
   read(scope:ContextCompactionScope,identity:ContextSummaryIdentity):Promise<readonly SummarySegment[]|undefined>;
-  save(scope:ContextCompactionScope,identity:ContextSummaryIdentity,segments:readonly SummarySegment[]):Promise<void>;
+  save(scope:ContextCompactionScope,identity:ContextSummaryIdentity,segments:readonly SummarySegment[],
+    assertOriginalSource:()=>void):Promise<void>;
   assertCurrent(scope:ContextCompactionScope,identity:ContextSummaryIdentity):void;
 }
 export interface ContextCompactionCache {
@@ -301,11 +304,20 @@ export function segmentSummarizableContext(messages:readonly CompactableContextM
   }
   return result;
 }
+export function readCompactionSourceVersion(persistence:ContextSummaryPersistence|undefined,scope:ContextCompactionScope,
+  conversationId:string,messages:readonly CompactableContextMessage[]):string|undefined {
+  if(!persistence?.sourceVersion)return undefined;
+  const version=persistence.sourceVersion(scope,conversationId,messages);
+  if(!validText(version))throw new ProtocolError('REVISION_CONFLICT','Invalid conversation source version');
+  return hash(version);
+}
 function baseReceipt(options:ContextCompactionOptions,current:ContextCompactionSnapshot,tail:readonly CompactableContextMessage[]) {
+  const version=readCompactionSourceVersion(options.persistence,options.scope,options.cacheConversationId??options.scope.conversationId,current.messages);
   return {version:1 as const,taskId:options.scope.taskId,conversationId:options.scope.conversationId,cutoff:options.scope.cutoff,
     deadline:options.scope.deadline,configurationRef:current.configurationRef,modelConfigurationRef:options.modelConfigurationRef,
     ...(options.summaryFormat===undefined?{}:{summaryFormat:options.summaryFormat}),
-    policy:structuredClone(options.policy),goalFrameDigest:hash(options.compile([])),sourceDigest:hash(current.messages),
+    policy:structuredClone(options.policy),goalFrameDigest:hash(options.compile([])),
+    sourceDigest:hash(current.messages),...(version===undefined?{}:{sourceVersionDigest:version}),
     sourceCount:current.messages.length,prefixCount:current.messages.length-tail.length,sourceTasks:sourceTasks(current.messages),tailDigest:hash(tail)};
 }
 /** Performs one bounded pass. Structured summary text may be stored by the trusted host. */
@@ -407,7 +419,8 @@ export async function compactConversationContext(options:ContextCompactionOption
   const cachedCount=validCache&&previous.prefixCount<=boundary&&(modern||reuse)?previous.summaries.length:0;
   const segments=plan(prefix,cachedCount?previous:undefined);
   const persistenceIdentity:ContextSummaryIdentity={
-    conversationId:options.cacheConversationId??options.scope.conversationId,sourceDigest:base.sourceDigest,
+    conversationId:options.cacheConversationId??options.scope.conversationId,
+    sourceDigest:base.sourceVersionDigest===undefined?base.sourceDigest:hash([base.sourceDigest,base.sourceVersionDigest]),
     key:{goalDigest:base.goalFrameDigest,modelRef:hash(base.modelConfigurationRef),
       policyVersion:hash([base.configurationRef,base.policy,base.summaryFormat,regroup,segments.map(segment=>segment.rangeDigest)])}
   };
@@ -457,7 +470,8 @@ export async function compactConversationContext(options:ContextCompactionOption
   const saveDurable=async()=>{
     if(persistence&&!restored) {
       assertSource();
-      await awaitContextCompactionScope(options.scope,()=>persistence.save(options.scope,persistenceIdentity,durableSegments),options.now);
+      await awaitContextCompactionScope(options.scope,
+        ()=>persistence.save(options.scope,persistenceIdentity,durableSegments,assertSource),options.now);
       assertSource();
     }
   };

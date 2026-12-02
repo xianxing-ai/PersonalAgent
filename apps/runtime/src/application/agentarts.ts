@@ -103,6 +103,7 @@ export interface AgentArtsRuntimeApplicationOptions
 
 export type AgentArtsRuntimeApplication = AgentArtsObservationApplication & {
   wikiImport?:RuntimeWikiImportHost;
+  measureAgentArtsVisibleRequest:AgentArtsCloudAgentPort['measureVisibleRequest'];
   /** Trusted host only; reads persisted identity and returns metadata, never cloud event bodies. */
   queryCompetitionCloudStatus(taskId:string,scope:CompetitionCloudStatusScope):Promise<CompetitionCloudStatusObservation>;
 };
@@ -343,5 +344,6 @@ export function createAgentArtsRuntimeApplication(
     ...(wikiHost?{wikiImport:wikiHost}:{}),
     queryCompetitionCloudStatus: statusReader.query.bind(statusReader),
     readTaskPlatformObservation: (input: AgentArtsObservationInput) => observationHost.read(input),
+    measureAgentArtsVisibleRequest: (request:CoordinationRequest)=>cloud.measureVisibleRequest(request),
   }) as AgentArtsRuntimeApplication;
 }

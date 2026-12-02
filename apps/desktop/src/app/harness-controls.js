@@ -18,9 +18,11 @@ export function mountHarnessControls(root,invoke) {
     <p class="notice">新配置默认允许 32 个执行步骤；达到预算后停止。步骤可能消耗所选模型额度。</p>
     <fieldset><legend>会话上下文自动压缩</legend>
       <label><input data-harness="contextEnabled" type="checkbox">启用自动压缩及 /压缩 命令</label>
+      <label><input data-harness="structuredEnabled" type="checkbox">启用结构化摘要与原文引用</label>
+      <label><input data-harness="persistentCacheEnabled" type="checkbox">将结构化摘要加密保存到本机</label>
       <label>摘要模型<select data-harness="modelId"><option value="">请选择已保存的辅助模型</option></select></label>
       <p class="notice" data-harness="retentionNotice"></p>
-      <p class="notice">只使用这里明确选定的模型版本。新材料发送前仍需原出机确认，取消就停止。摘要仅在本次运行中复用；重启后从原文重新生成。摘要可能遗漏细节，可通过原历史核实。</p>
+      <p class="notice">摘要只使用选定的模型版本，发送新材料前需要确认。启用加密保存后，重启时会核对原文及模型版本再复用摘要。</p>
     </fieldset>
     <details class="sis-advanced"><summary>高级预算（通常无需修改）</summary>
       <label>执行子智能体的总步骤预算<input data-harness="maxExecutorSteps" type="number" min="1" step="1" inputmode="numeric"></label>
@@ -48,6 +50,8 @@ export function mountHarnessControls(root,invoke) {
     if(next===signature)return;signature=next;
     const config=value.harness??{},context=config.context??{};
     field('enabled').checked=config.enabled===true;field('contextEnabled').checked=context.enabled===true;
+    field('structuredEnabled').checked=context.structuredEnabled===true;
+    field('persistentCacheEnabled').checked=context.persistentCacheEnabled===true;
     field('eventsEnabled').checked=config.events?.enabled===true;field('eventsQuiet').checked=config.events?.quiet===true;
     field('maxExecutorSteps').value=config.maxExecutorSteps??defaultExecutorSteps;
     contextLimit=context.policy?.maxCharacters??contextCharacterLimit;
@@ -89,6 +93,8 @@ export function mountHarnessControls(root,invoke) {
         const selected=state.models?.find(model=>model.id===field('modelId').value&&model.available);
         if(!selected)throw Error('model');
         payload.context={enabled:true,modelId:selected.id,configurationRef:selected.configurationRef,maxOutputTokens:integer('maxOutputTokens'),
+          ...(field('structuredEnabled').checked?{structuredEnabled:true}:{}),
+          ...(field('structuredEnabled').checked&&field('persistentCacheEnabled').checked?{persistentCacheEnabled:true}:{}),
           policy:Object.fromEntries(budgetFields.filter(([name])=>name!=='maxOutputTokens').map(([name])=>[name,integer(name)]))};
         payload.context.policy.maxCharacters=contextLimit;
         if(retainTurns){

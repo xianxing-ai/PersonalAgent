@@ -12,6 +12,12 @@ export type {ContextCompactionPolicy,ContextCompactionScope,ContextSummaryReques
   ContextSummaryIdentity,ContextSummaryPersistence,RuntimeContextCompactionOptions} from './application/context-compaction.js';
 export type {StructuredConversationSummary,SummaryClaim} from './application/structured-context-summary.js';
 export {createContextSummaryPersistence} from './application/context-summary-persistence.js';
+export {createContextMemoryResolver} from './application/context-memory-resolver.js';
+export {createContextEpisodeSource,createContextFactSource,createContextKnowledgeSource,createContextMemorySource}
+  from './application/context-source-adapters.js';
+export type {ContextSourceRecord} from './application/context-source-adapters.js';
+export type {ContextMemoryRequest,ContextMemoryResolution,ContextMemorySource,RuntimeContextMemoryPort}
+  from './application/context-memory-resolver.js';
 export {createContextModelSummarizer} from './application/context-compaction-model.js';
 export type {ContextSummaryModelOptions} from './application/context-compaction-model.js';
 export type {PrepareCompetitionToolExport,CompetitionToolExport,CoordinationWorkerCapabilityPort} from './application/coordination.js';
