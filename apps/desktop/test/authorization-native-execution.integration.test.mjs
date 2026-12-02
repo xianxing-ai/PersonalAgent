@@ -14,17 +14,18 @@ const explicitHelper=process.env.PA_TEST_JOB_HOST_EXE;
 const required=process.env.PA_TEST_NATIVE_SANDBOX_REQUIRED==='1';
 const configured=process.platform==='win32'&&explicitHelper&&existsSync(explicitHelper);
 const integrationCache=fileURLToPath(new URL('../../../.cache/authorization-native-integration/',import.meta.url));
+const expectedPsecMessage='当前 Windows 环境不支持 PSEC/AppContainer 隔离 API，命令尚未启动（未降级为普通进程）';
 async function until(read,label,timeout=30000){
   const expires=Date.now()+timeout;
   while(Date.now()<expires){const value=read();if(value)return value;await new Promise(resolve=>setTimeout(resolve,10));}
   throw Error('Native authorization integration did not reach '+label);
 }
 
-function assertPreparationRefused({app,question,taskId,runId,preparationError,marker,substituted}){
+function assertPreparationRefused({app,question,taskId,runId,preparationError,marker,substituted,expectedMessage='当前外部进程隔离后端或原授权不可用，未降级为普通进程'}){
   const task=app.runtime.getTask(taskId),approval=app.runtime.getApproval(runId),records=app.runtime.readToolExecutions(taskId);
   assert.equal(task.state,'failed');assert.equal(task.error?.code,'UNSUPPORTED_CAPABILITY');
   assert.equal(preparationError?.code,'UNSUPPORTED_CAPABILITY');
-  assert.equal(task.error.message,'当前外部进程隔离后端或原授权不可用，未降级为普通进程');
+  assert.equal(task.error.message,expectedMessage);
   assert.equal(approval.state,'denied');assert.equal(approval.revision,2);
   assert.equal(approval.resolution?.actor,'system');assert.equal(approval.resolution?.reason,'stale');
   assert.equal(records.length,1);assert.equal(records[0].evidenceId,runId+'-question-invalidation');
@@ -90,10 +91,10 @@ test('an unavailable native probe preserves the safe cause through the actual au
   await until(()=>app.runtime.getTask(taskId).state==='failed','fake unavailable refusal');
   await until(()=>app.activeTaskCount===0,'fake unavailable worker');
   const runId='host-tool-'+taskId;
-  assertPreparationRefused({app,question,taskId,runId,preparationError,marker,substituted});
+  assertPreparationRefused({app,question,taskId,runId,preparationError,marker,substituted,expectedMessage:expectedPsecMessage});
   assert.equal(app.submitHostToolTask(input).task.taskId,taskId,'replay retains the same terminal task');
   assert.equal(authorizationCalls,1);assert.equal(probeCalls,1);assert.equal(toolExecutions,0);assert.equal(nativeExecutorCalls,0);
-  assertPreparationRefused({app,question,taskId,runId,preparationError,marker,substituted});
+  assertPreparationRefused({app,question,taskId,runId,preparationError,marker,substituted,expectedMessage:expectedPsecMessage});
 });
 
 // Real Runtime, Policy, ToolGateway, question service/host and native execution host.
@@ -161,12 +162,14 @@ test('one real original question gates a production PSEC command and never reple
       taskErrorCode:prepared.task.error?.code,preparationErrorCode:preparationError?.code,
       approvalState:approval.state,approvalRevision:approval.revision,
       readiness:readiness?{backend:readiness.backend,available:readiness.available,enforced:readiness.enforced,results:readiness.results}:null}));
-    assertPreparationRefused({app,question,taskId,runId,preparationError,marker,substituted});
+    const psecUnavailable=unsupportedPsec(readiness);
+    assertPreparationRefused({app,question,taskId,runId,preparationError,marker,substituted,
+      expectedMessage:psecUnavailable?expectedPsecMessage:undefined});
     const diagnostic={required,taskState:prepared.task.state,errorCode:prepared.task.error.code,
       readiness:readiness?{backend:readiness.backend,available:readiness.available,enforced:readiness.enforced,results:readiness.results}:null};
     await writeFile(path.join(base,'unavailable-receipt.json'),JSON.stringify(diagnostic,null,2));
     t.diagnostic('Actual native readiness: '+JSON.stringify(diagnostic));
-    if(!required&&unsupportedPsec(readiness)){
+    if(!required&&psecUnavailable){
       t.skip('Actual baseline passed; this runner lacks the required PSEC API (see native-create-environment diagnostics)');return;
     }
     assert.fail('Required or unexpected native backend failure; no command executed: '+JSON.stringify(diagnostic));
