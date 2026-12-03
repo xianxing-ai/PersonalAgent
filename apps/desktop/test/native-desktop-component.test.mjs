@@ -88,7 +88,7 @@ test('prestart reuses preparation and reports a safe specific failure without bl
   const result=await prepareNativeDesktopBeforeStart({platform:'win32',now:()=>1000,stderr:{write:text=>output.push(text)},
     prepare:async args=>{calls.push(args);throw Object.assign(Error('error CS1061: MissingMethod at C:\\private-user\\Program.cs token=private-token'),{code:'EXTERNAL_FAILURE',stage:'prepare.build'});}});
   assert.equal(calls.length,1);assert.equal(Date.parse(calls[0].deadline),121000);assert.equal(result.prepared,false);
-  assert.match(output.join(''),/CS1061: MissingMethod/);assert.match(output.join(''),/prepare.build/);assert.match(output.join(''),/其它功能仍可使用/);
+  assert.match(output.join(''),/CS1061: MissingMethod/);assert.match(output.join(''),/prepare.build/);assert.match(output.join(''),/桌面程序将在启动时检查组件/);
   assert.doesNotMatch(output.join(''),/private-user|private-token/);
   assert.deepEqual(await prepareNativeDesktopBeforeStart({platform:'linux',prepare:()=>{throw Error('must not compile');}}),{prepared:false,skipped:true});
 });

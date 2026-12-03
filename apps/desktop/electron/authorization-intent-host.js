@@ -6,7 +6,7 @@ export const AUTHORIZATION_INTENT_ACTIONS=Object.freeze([
   'memory.save','memory.erase','memory.withdraw','memory.consume','experience.activate',
   'skill.install','skill.enable','skill.uninstall','skill.run','plugin.install','plugin.enable','plugin.uninstall','reference.catalog','reference.source',
   'knowledge.session','knowledge.configure','knowledge.read','knowledge.catalog','workflow.enable','workflow.delete','facts.erase','feeds.classify',
-  'mail.review.configure','computer.observation.configure','computer.observation.export','model.egress','model.egress.secret','model.egress.pii',
+  'mail.review.configure','computer.observation.configure','computer.observation.export','browser.source','model.egress','model.egress.secret','model.egress.pii',
   'remoteMcp.configure','knowledge.pair','voice.capture','developer.export','harness.export','workflow.export','goal.plan.execute',
 ]);
 export const REVERSIBLE_UI_CONFIG_ACTIONS=Object.freeze([
@@ -63,7 +63,7 @@ export function createDesktopAuthorizationIntentHost({getApplication,question,op
     readIntentConversation(taskId){
       const entry=[...pending.values()].find(item=>item.taskId===taskId);
       if(closed||!entry||entry.application!==getApplication()||entry.signal.aborted||now()>=Date.parse(entry.deadline))return;
-      return entry.conversationId??entry.egressReview?.conversationId;
+      return entry.egressReview?.conversationId??entry.assistantConversation??entry.conversationId;
     },
     tool:{descriptor,async execute(input,context){
       const entry=original(context);
@@ -82,7 +82,7 @@ export function createDesktopAuthorizationIntentHost({getApplication,question,op
         ruleBindingDigest:digest({action:entry.action,scopeDigest:entry.arguments.scopeDigest}),summary:entry.summary}],
         ...(entry.forceAsk?{forceAsk:true}:{}),
         ...(!entry.forceAsk&&!entry.egressReview&&REVERSIBLE_UI_CONFIG_ACTIONS.includes(entry.action)?{trustedLocalConfig:true}:{}),
-        ...(!entry.egressReview?{onPending:info=>openConversation(info)}:{}),
+        ...(!entry.egressReview&&!entry.assistantConversation?{onPending:info=>openConversation(info)}:{}),
         ...(entry.forceAsk?{}
           :reuseTask
             ?{taskConsent:{taskId:entry.egressReview.ownerTaskId,bindingDigest:digest({action:entry.action,taskId:entry.egressReview.ownerTaskId,destination:entry.egressReview.destination,...(entry.egressReview.consentScope?{consentScope:entry.egressReview.consentScope}:{})}),summary:entry.summary,mode:'read-only'}}
@@ -106,7 +106,8 @@ export function createDesktopAuthorizationIntentHost({getApplication,question,op
       const current=()=>getApplication()===application&&!signal.aborted&&now()<Date.parse(deadline)
         &&isCurrent()&&digest(payload)===payloadDigest&&digest(scope)===scopeDigest;
       const entry={application,action,arguments:args,summary,...(conversationId?{conversationId}:{}),forceAsk:forceAsk===true,deadline,signal,current,executed:false,taskId:undefined,operation,parent,
-        egressReview:isEgressAction?Object.freeze({...egressReview}):undefined};
+        egressReview:isEgressAction?Object.freeze({...egressReview}):undefined,
+        assistantConversation:action==='browser.source'&&typeof scope?.taskId==='string'?application.readAssistantToolConversation?.(scope.taskId):undefined};
       if(action==='harness.export')entry.decisionDeadline=new Date(Math.min(Date.parse(deadline),now()+180000)).toISOString();
       pending.set(commandId,entry);
       try{
