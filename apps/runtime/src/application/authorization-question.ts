@@ -19,11 +19,19 @@ export interface AuthorizationQuestionRequest {
   taskConsent?:{taskId:string;bindingDigest:string;summary:string;mode:'read-only'|'workspace-write';requiresNative?:boolean};
   /** Complete trusted-host projection of dangerous content. Each operation needs an explicit decision. */
   contentConfirmation?:{digest:string;text:string};
+  /** Host opt-in. Forces a confirmation card even under full-access, while still allowing permanent allow_always whitelisting. */
+  forceAsk?:boolean;
+  /** Host-only marker for reversible local UI configuration actions explicitly initiated by the user. */
+  trustedLocalConfig?:boolean;
 }
 export interface AuthorizationSandbox {
   ref:string;label:string;mode:'read-only'|'workspace-write'|'full-access';revision:number;available:boolean;reason?:string;
   /** Host opt-in. Read-like tool scopes may be allowed once; writes, sends and external processes still ask. */
   lowRiskAuto?:boolean;
+  /** Host opt-in. Workspace/local reversible writes may be allowed once under workspace-write mode. */
+  localWriteAuto?:boolean;
+  /** Host opt-in. Skip contentConfirmation cards in full-access when credential/secret checks pass. */
+  fullAccessAutoContent?:boolean;
   kind?:'application_policy';native?:AuthorizationNativeExecution;
 }
 export interface AuthorizationNativeExecution {required:boolean;available:boolean;backend:'windows-psec'|'none'|'unavailable';enforced:boolean;
@@ -41,12 +49,15 @@ interface Question {
   derivedFrom?:string;
   taskConsentFrom?:string;
   /** A fresh exact receipt from the user's selected policy, not a UI question. */
-  automatic?:'full-access'|'low-risk';
+  automatic?:'full-access'|'low-risk'|'local-write';
   taskConsent?:AuthorizationQuestionRequest['taskConsent'];
   contentConfirmation?:AuthorizationQuestionRequest['contentConfirmation'];
+  forceAsk?:boolean;
+  trustedLocalConfig?:boolean;
 }
-interface Rule {ruleId:string;revision:number;active:boolean;toolName:string;toolVersion:string;
-  sandboxRef:string;sandboxRevision:number;sandboxLabel:string;requirements:AuthorizationRequirement[];summary:string;}
+interface Rule {ruleId:string;revision:number;active:boolean;revoked?:boolean;toolName:string;toolVersion:string;
+  sandboxRef:string;sandboxRevision:number;sandboxLabel:string;profileDigest?:string;baseSandboxRef?:string;baseProfileDigest?:string;
+  requirements:AuthorizationRequirement[];summary:string;}
 interface State {version:1;selectedRef:string;revision:number;questions:Question[];rules:Rule[];profileChosen?:boolean;}
 export interface AuthorizationQuestionsOptions {
   store:TrustedHostStateStore;
@@ -57,11 +68,15 @@ export interface AuthorizationQuestionsOptions {
   readReceiptBinding?:(request:Omit<AuthorizationQuestionRequest,'signal'>)=>{conversationId:string;digest:string}|undefined;
   /** Interactive modes require UI. Explicit full access supplies its own decision. */
   available():boolean;
+  /** Opt-in for desktop host: keep manual questions pending even when panel is closed instead of failing early. */
+  deferWhenUnavailable?:boolean;
   /** Real side effects require the original Runtime execution state in addition to the decision. */
   canExecute(request:Omit<AuthorizationQuestionRequest,'signal'>):boolean;
   resolveProfile?:(request:Omit<AuthorizationQuestionRequest,'signal'>,selected:AuthorizationSandbox)=>string;
   describeExecution?:(request:Omit<AuthorizationQuestionRequest,'signal'>|undefined,profile:AuthorizationSandbox)=>AuthorizationNativeExecution;
+  canAutoApprove?:(kind:'low-risk'|'local-write',request:Omit<AuthorizationQuestionRequest,'signal'>,profile:AuthorizationSandbox)=>boolean;
   onInvalidated?:(binding:{taskId:string;runId:string},state:'expired'|'cancelled'|'stale')=>void;
+  onPending?:(question:{questionId:string;taskId:string;runId:string;conversationId:string})=>void;
   now?:()=>number;onChange?:()=>void;
 }
 const canonical=(value:unknown):unknown=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'
@@ -75,19 +90,88 @@ const requirementRule=(requirement:AuthorizationRequirement)=>({requirementId:re
 const reusable=(requirements:AuthorizationRequirement[])=>requirements.every(item=>hash(item.ruleBindingDigest));
 const taskRule=(requirements:AuthorizationRequirement[])=>digest(requirements.map(item=>({...requirementRule(item),
   ruleBindingDigest:item.taskBindingDigest??item.ruleBindingDigest})).sort((a,b)=>a.requirementId.localeCompare(b.requirementId)));
-const canReuse=(question:Pick<Question,'requirements'|'taskConsent'|'contentConfirmation'>)=>!question.contentConfirmation
-  &&(Boolean(question.taskConsent)||reusable(question.requirements));
+const canReuse=(question:Pick<Question,'requirements'|'taskConsent'|'contentConfirmation'|'forceAsk'>)=>!question.contentConfirmation
+  &&!question.forceAsk&&(Boolean(question.taskConsent)||reusable(question.requirements));
 const consentNative=(native:AuthorizationNativeExecution|undefined)=>native?.required?native:{required:false};
+const profileDefinitionDigest=(profile:Pick<AuthorizationSandbox,'ref'|'mode'|'lowRiskAuto'|'localWriteAuto'|'fullAccessAutoContent'>)=>digest({
+  ref:profile.ref,
+  mode:profile.mode,
+  lowRiskAuto:profile.lowRiskAuto===true,
+  localWriteAuto:profile.localWriteAuto===true,
+  fullAccessAutoContent:profile.fullAccessAutoContent===true,
+});
+const resolveRuleStatus=(rule:Rule,selected:AuthorizationSandbox,profiles:readonly AuthorizationSandbox[]):'active'|'inactive_profile'|'revoked'=>{
+  if(rule.revoked===true)return 'revoked';
+  if(!rule.profileDigest)return rule.active===true&&rule.sandboxRevision===selected.revision?'active':'revoked';
+  const targetProfile=profiles.find(item=>item.ref===rule.sandboxRef);
+  if(!targetProfile||profileDefinitionDigest(targetProfile)!==rule.profileDigest)return 'revoked';
+  const expectedBaseRef=rule.baseSandboxRef??rule.sandboxRef;
+  const expectedBaseDigest=rule.baseProfileDigest??rule.profileDigest;
+  if(selected.ref===expectedBaseRef&&profileDefinitionDigest(selected)===expectedBaseDigest)return 'active';
+  return 'inactive_profile';
+};
+const isRuleEffectiveForProfile=(rule:Rule,resolvedProfile:AuthorizationSandbox,selectedProfile:AuthorizationSandbox):boolean=>{
+  if(rule.revoked===true)return false;
+  if(rule.sandboxRef!==resolvedProfile.ref)return false;
+  if(!rule.profileDigest)return rule.active===true&&rule.sandboxRevision===resolvedProfile.revision;
+  if(rule.profileDigest!==profileDefinitionDigest(resolvedProfile))return false;
+  if(rule.baseSandboxRef){
+    if(selectedProfile.ref!==rule.baseSandboxRef)return false;
+    if(rule.baseProfileDigest&&rule.baseProfileDigest!==profileDefinitionDigest(selectedProfile))return false;
+  }
+  return true;
+};
+const hasSecretForceAsk=(question:Pick<Question,'forceAsk'|'requirements'>)=>question.forceAsk===true
+  &&question.requirements.some(item=>/secret|密钥|凭据|口令|令牌/iu.test(item.summary)||item.scopes.some(scope=>/secret/iu.test(scope)));
 const ELEVATED_SCOPE = /(?:write|execute|verify|patch|send|create|delete|update|erase|install|enable|uninstall|configure|withdraw|respond)/iu;
 const READ_SCOPE = /(?:^|[.:])(?:read|list|search|get|status)$/iu;
-/** Conservative gate. Unknown, write, send, export and external-process requests stay pending. */
+const LOCAL_WRITE_SCOPE = /(?:^|[.:])(?:write|patch|create|update)$/iu;
+const FORBIDDEN_LOCAL_AUTO_SCOPE = /(?:execute|verify|send|delete|remove|erase|install|uninstall|configure|enable|activate|pair|withdraw|respond|publish|push|merge|pay|transfer|grant|revoke|admin|system)/iu;
+const FORBIDDEN_TRUSTED_LOCAL_CONFIG_SCOPE = /(?:erase|delete|withdraw|install|uninstall|export|egress|voice|consume|execute|run|send|publish|push|merge|pay|transfer|grant|revoke)/iu;
+function isTrustedLocalConfigRequest(request: Omit<AuthorizationQuestionRequest, 'signal'>): boolean {
+  if (request?.trustedLocalConfig !== true) return false;
+  if (request.toolName !== 'desktop.authorization.intent' || request.sideEffect !== 'read') return false;
+  if (request.taskConsent?.requiresNative === true) return false;
+  if (!request.requirements?.length) return false;
+  return request.requirements.every(req =>
+    req.kind === 'tool'
+    && req.scopes.length > 0
+    && req.scopes.every(scope => !FORBIDDEN_TRUSTED_LOCAL_CONFIG_SCOPE.test(scope))
+  );
+}
+/** Conservative gate. Allows read-only tool/connector scopes and declared model:export; writes, sends and external processes stay pending. */
 export function isLowRiskAuthorizationRequest(request: Omit<AuthorizationQuestionRequest,'signal'>): boolean {
+  if (isTrustedLocalConfigRequest(request)) return true;
   if (!request?.requirements?.length) return false;
   if (request.sideEffect !== 'read') return false;
   if (request.taskConsent && (request.taskConsent.mode !== 'read-only' || request.taskConsent.requiresNative === true)) return false;
   if (/send|delete|erase|install|execute|withdraw|configure/iu.test(request.toolName)) return false;
-  return request.requirements.every(requirement => requirement.kind === 'tool' && requirement.scopes.length > 0
-    && requirement.scopes.every(scope => READ_SCOPE.test(scope) && !ELEVATED_SCOPE.test(scope)));
+  if (!request.requirements.some(requirement => requirement.kind === 'tool')) return false;
+  return request.requirements.every(requirement => {
+    if (!requirement.scopes.length) return false;
+    if (requirement.kind === 'export') return requirement.scopes.every(scope => scope === 'model:export');
+    if (requirement.kind === 'tool' || requirement.kind === 'connector_session') {
+      return requirement.scopes.every(scope => READ_SCOPE.test(scope) && !ELEVATED_SCOPE.test(scope));
+    }
+    return false;
+  });
+}
+/** Gate for workspace-write mode. Allows local reversible writes/workspace edits and model:export; external writes/sends/deletes/native commands stay pending. */
+export function isLocalWriteAuthorizationRequest(request: Omit<AuthorizationQuestionRequest,'signal'>): boolean {
+  if (isTrustedLocalConfigRequest(request)) return true;
+  if (!request?.requirements?.length) return false;
+  if (request.sideEffect !== 'read' && request.sideEffect !== 'local_write') return false;
+  if (request.taskConsent?.requiresNative === true) return false;
+  if (/send|publish|delete|remove|erase|pay|transfer|grant|revoke|install|uninstall|push|merge|close|configure|enable|activate|pair/iu.test(request.toolName)) return false;
+  if (!request.requirements.some(requirement => requirement.kind === 'tool')) return false;
+  return request.requirements.every(requirement => {
+    if (!requirement.scopes.length) return false;
+    if (requirement.kind === 'export') return requirement.scopes.every(scope => scope === 'model:export');
+    if (requirement.kind === 'tool' || requirement.kind === 'connector_session') {
+      return requirement.scopes.every(scope => (READ_SCOPE.test(scope) || LOCAL_WRITE_SCOPE.test(scope)) && !FORBIDDEN_LOCAL_AUTO_SCOPE.test(scope));
+    }
+    return false;
+  });
 }
 
 const MAX_STORED_QUESTIONS=256;
@@ -183,7 +267,9 @@ export class AuthorizationQuestions {
       toolVersion:question.toolVersion,argumentsDigest:question.argumentsDigest,deadline:question.deadline,
       ...(question.sideEffect!==undefined?{sideEffect:question.sideEffect}:{}),
       requirements:structuredClone(question.requirements),...(question.taskConsent?{taskConsent:structuredClone(question.taskConsent)}:{}),
-      ...(question.contentConfirmation?{contentConfirmation:structuredClone(question.contentConfirmation)}:{})};
+      ...(question.contentConfirmation?{contentConfirmation:structuredClone(question.contentConfirmation)}:{}),
+      ...(question.forceAsk?{forceAsk:true}:{}),
+      ...(question.trustedLocalConfig?{trustedLocalConfig:true}:{})};
   }
   private normalize(request:AuthorizationQuestionRequest):Omit<AuthorizationQuestionRequest,'signal'> {
     return {taskId:request.taskId,proposalId:request.proposalId,runId:request.runId,toolName:request.toolName,
@@ -191,6 +277,8 @@ export class AuthorizationQuestions {
       ...(request.sideEffect!==undefined?{sideEffect:request.sideEffect}:{}),
       ...(request.taskConsent?{taskConsent:structuredClone(request.taskConsent)}:{}),
       ...(request.contentConfirmation?{contentConfirmation:structuredClone(request.contentConfirmation)}:{}),
+      ...(request.forceAsk===true?{forceAsk:true}:{}),
+      ...(request.trustedLocalConfig===true?{trustedLocalConfig:true}:{}),
       requirements:request.requirements.map(requirement=>({requirementId:requirement.requirementId,kind:requirement.kind,
         scopes:[...requirement.scopes],bindingDigest:requirement.bindingDigest,summary:requirement.summary,
         ...(requirement.ruleBindingDigest!==undefined?{ruleBindingDigest:requirement.ruleBindingDigest}:{}),
@@ -212,6 +300,8 @@ export class AuthorizationQuestions {
   private validate(request:AuthorizationQuestionRequest):void {
     if(!request||['taskId','proposalId','runId','toolName','toolVersion'].some(key=>!text(request[key as keyof AuthorizationQuestionRequest]))
       ||request.sideEffect!==undefined&&!['read','local_write','external_write'].includes(request.sideEffect)
+      ||request.forceAsk!==undefined&&typeof request.forceAsk!=='boolean'
+      ||request.trustedLocalConfig!==undefined&&typeof request.trustedLocalConfig!=='boolean'
       ||!hash(request.argumentsDigest)||!Number.isFinite(Date.parse(request.deadline))||Date.parse(request.deadline)<=this.now()
       ||!request.signal||request.signal.aborted||!Array.isArray(request.requirements)||request.requirements.length<1||request.requirements.length>24)
       throw new ProtocolError('INVALID_ARGUMENT','Invalid authorization question binding');
@@ -238,7 +328,6 @@ export class AuthorizationQuestions {
       this.validate(request);
       if(this.closed)fail('当前对话授权卡不可用，操作未获允许');
       const signal=request.signal,input=this.normalize(request),binding=this.options.readBinding(input),selected=this.profile();
-      if((input.contentConfirmation||selected.mode!=='full-access')&&!this.options.available())fail('当前对话授权卡不可用，操作未获允许');
       const profileRef=this.options.resolveProfile?.(input,selected)??selected.ref;
       const resolved=this.options.profiles.find(profile=>profile.ref===profileRef);
       if(!resolved||profileRef!==selected.ref&&resolved.mode==='full-access')fail('不允许自动扩大为完全访问');
@@ -251,18 +340,23 @@ export class AuthorizationQuestions {
       const question:Question={questionId:randomUUID(),revision:1,state:'pending',...structuredClone(input),
         expiresAt:new Date(Math.min(Date.parse(request.deadline),Date.parse(decisionDeadline))).toISOString(),
         conversationId:binding.conversationId,sandbox:profile,baseSandboxRef:selected.ref,ownerBinding:binding.digest,consumed:{}};
-      if(!question.contentConfirmation&&selected.mode==='full-access'&&profile.mode==='full-access'){
+      if(!question.contentConfirmation&&!question.forceAsk&&selected.mode==='full-access'&&profile.mode==='full-access'){
         question.state='allowed';question.decision='allow_once';question.receiptRef=randomUUID();question.automatic='full-access';
-      } else if(!question.contentConfirmation && question.state==='pending' && selected.lowRiskAuto===true && profile.ref===selected.ref
-        && profile.native?.required!==true && isLowRiskAuthorizationRequest(input)){
+      } else if(!question.contentConfirmation && !question.forceAsk && question.state==='pending' && selected.lowRiskAuto===true && profile.ref===selected.ref
+        && profile.native?.required!==true && isLowRiskAuthorizationRequest(input)
+        && (this.options.canAutoApprove?.('low-risk',input,profile)??true)){
         question.state='allowed';question.decision='allow_once';question.receiptRef=randomUUID();question.automatic='low-risk';
+      } else if(!question.contentConfirmation && !question.forceAsk && question.state==='pending' && selected.localWriteAuto===true
+        && selected.mode==='workspace-write' && profile.ref===selected.ref && profile.native?.required!==true
+        && isLocalWriteAuthorizationRequest(input)
+        && (this.options.canAutoApprove?.('local-write',input,profile)??true)){
+        question.state='allowed';question.decision='allow_once';question.receiptRef=randomUUID();question.automatic='local-write';
       }
-      this.liveBindings.set(question.questionId,()=>!signal.aborted&&assertCurrent());
       this.mutate(state=>{
         state.questions=this.pruneQuestions(state.questions);
         if(state.questions.length>=MAX_STORED_QUESTIONS)fail('授权记录已满，请先处理当前请求');
-        const rule=state.rules.find(item=>item.active&&item.toolName===question.toolName&&item.toolVersion===question.toolVersion
-          &&item.sandboxRef===profile.ref&&item.sandboxRevision===profile.revision
+        const rule=state.rules.find(item=>isRuleEffectiveForProfile(item,profile,selected)
+          &&item.toolName===question.toolName&&item.toolVersion===question.toolVersion
           &&question.requirements.every(requirement=>hash(requirement.ruleBindingDigest))
           &&digest(item.requirements.map(requirementRule))===digest(question.requirements.map(requirementRule)));
         if(question.state==='pending'&&!question.contentConfirmation&&rule){question.state='allowed';question.decision='allow_always';question.receiptRef=randomUUID();}
@@ -277,8 +371,12 @@ export class AuthorizationQuestions {
                 &&taskRule(item.requirements)===taskRule(question.requirements)));
           if(consent){question.state='allowed';question.decision='allow_task';question.receiptRef=randomUUID();question.taskConsentFrom=consent.questionId;}
         }
+        if(question.state==='pending'&&!this.options.available()&&this.options.deferWhenUnavailable!==true){
+          fail('当前对话授权卡不可用，操作未获允许');
+        }
         state.questions.push(question);
       });
+      this.liveBindings.set(question.questionId,()=>!signal.aborted&&assertCurrent());
       if(question.state==='allowed'){this.options.onChange?.();return Promise.resolve(this.receipt(question));}
       return new Promise((finish,reject)=>{
         const abort=()=>this.end(question.questionId,'cancelled','request_cancelled');
@@ -287,6 +385,9 @@ export class AuthorizationQuestions {
         this.taskConsents.set(question.questionId,signal);
         signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();
         this.options.onChange?.();
+        if(question.state==='pending'){
+          this.options.onPending?.({questionId:question.questionId,taskId:question.taskId,runId:question.runId,conversationId:question.conversationId});
+        }
       });
     }catch(error){return Promise.reject(error);}
   }
@@ -310,6 +411,7 @@ export class AuthorizationQuestions {
     if(!input||Object.keys(input).some(key=>!['questionId','expectedRevision','decision'].includes(key))
       ||!text(input.questionId)||!Number.isSafeInteger(input.expectedRevision)||!['allow_once','allow_task','allow_always','deny'].includes(input.decision))
       throw new ProtocolError('INVALID_ARGUMENT','Invalid question decision');
+    if(this.closed||!this.options.available())fail('当前对话授权卡不可用，操作未获允许');
     const question=this.mutate(state=>{
       const item=state.questions.find(value=>value.questionId===input.questionId);
       if(!item||item.conversationId!==conversationId)fail('此请求不属于当前对话');
@@ -321,9 +423,11 @@ export class AuthorizationQuestions {
       item!.state=input.decision==='deny'?'denied':'allowed';item!.decision=input.decision;item!.revision++;
       item!.receiptRef=randomUUID();
       if(input.decision==='allow_always'){
-        if(state.rules.filter(rule=>rule.active).length>=128)fail('授权规则已满');
-        state.rules.push({ruleId:randomUUID(),revision:1,active:true,toolName:item!.toolName,toolVersion:item!.toolVersion,
+        if(state.rules.filter(rule=>rule.revoked!==true).length>=128)fail('授权规则已满');
+        const baseProfile=this.options.profiles.find(p=>p.ref===(item!.baseSandboxRef??item!.sandbox.ref))??item!.sandbox;
+        state.rules.push({ruleId:randomUUID(),revision:1,active:true,revoked:false,toolName:item!.toolName,toolVersion:item!.toolVersion,
           sandboxRef:item!.sandbox.ref,sandboxRevision:item!.sandbox.revision,sandboxLabel:item!.sandbox.label,
+          profileDigest:profileDefinitionDigest(item!.sandbox),baseSandboxRef:baseProfile.ref,baseProfileDigest:profileDefinitionDigest(baseProfile),
           requirements:structuredClone(item!.requirements),summary:item!.requirements.map(requirement=>requirement.summary).join('；')});
       }
       return item!;
@@ -383,7 +487,7 @@ export class AuthorizationQuestions {
   deriveConsumedResult(parentReceipt:AuthorizationQuestionReceipt,parentRequest:AuthorizationQuestionRequest,requirementId:string,
     consumerId:string,request:AuthorizationQuestionRequest,assertCurrent:()=>boolean):AuthorizationQuestionReceipt {
     this.assertConsumedResult(parentReceipt,parentRequest,requirementId,consumerId);this.validate(request);
-    if(request.contentConfirmation)fail('本次操作内容需要重新明确确认');
+    if(request.contentConfirmation||request.forceAsk)fail('本次操作内容需要重新明确确认');
     if(Date.parse(request.deadline)>Date.parse(parentRequest.deadline)||request.toolName!==parentRequest.toolName
       ||request.toolVersion!==parentRequest.toolVersion||request.requirements.length!==parentRequest.requirements.length
       ||request.requirements.some(item=>{
@@ -409,10 +513,11 @@ export class AuthorizationQuestions {
     return this.readView().questions.filter(question=>!question.automatic&&!question.derivedFrom&&!question.taskConsentFrom&&(!conversationId||question.conversationId===conversationId)).map(question=>({
       questionId:question.questionId,taskId:question.taskId,conversationId:question.conversationId,sourceApprovalId:question.runId,
       revision:question.revision,state:question.state,
-      title:question.contentConfirmation?'确认本次操作的目标与完整内容':'同意这项操作？',description:(question.contentConfirmation?.text??question.taskConsent?.summary??question.requirements.find(item=>item.requirementId==='intent')?.summary
+      title:hasSecretForceAsk(question)?'检测到疑似密钥或凭据，是否放行？':question.forceAsk?'请确认这项操作':question.contentConfirmation?'确认本次操作的目标与完整内容':'同意这项操作？',description:(question.contentConfirmation?.text??question.taskConsent?.summary??question.requirements.find(item=>item.requirementId==='intent')?.summary
         ??question.requirements.find(item=>item.requirementId==='tool')?.summary??'完成这项操作。')
         +(question.requirements.some(item=>item.kind==='export')&&!/云端|模型/u.test(question.taskConsent?.summary??'')?' 必要结果将用于本次云端对话。':''),toolName:question.toolName,
       expiresAt:question.expiresAt,canAlways:!question.contentConfirmation&&question.requirements.every(requirement=>hash(requirement.ruleBindingDigest)),
+      ...(question.forceAsk?{forceAsk:true}:{}),
       canReuseTask:canReuse(question),suggestedDecision:canReuse(question)?'allow_task' as const:'allow_once' as const,
       requirements:question.requirements.map(({requirementId,kind,summary,scopes})=>({requirementId,kind,summary,scopes:[...scopes]})),
       sandbox:{kind:'application_policy' as const,label:question.sandbox.label,mode:question.sandbox.mode,revision:question.sandbox.revision,
@@ -429,11 +534,15 @@ export class AuthorizationQuestions {
   sandboxSnapshot() {
     const state=this.readView(),selected=this.profile(state);
     const execution=this.options.describeExecution?.(undefined,selected);
-    return {selected:{label:selected.label,mode:selected.mode,revision:selected.revision},
+    return {selected:{ref:selected.ref,label:selected.label,mode:selected.mode,revision:selected.revision},
       nativeExecution:execution?{available:execution.available,backend:execution.backend,enforced:execution.enforced,
         ...(execution.reason?{reason:execution.reason}:{})}:{available:false,backend:'unavailable',enforced:false},
       profiles:this.options.profiles.map(({ref,label,mode,available,reason})=>({ref,label,mode,available,...(reason?{reason}:{})})),
-      rules:state.rules.map(({ruleId,revision,summary,sandboxLabel,active})=>({ruleId,revision,summary,sandboxLabel,active}))};
+      rules:state.rules.map(rule=>{
+        const status=resolveRuleStatus(rule,selected,this.options.profiles);
+        return {ruleId:rule.ruleId,revision:rule.revision,summary:rule.summary,sandboxLabel:rule.sandboxLabel,sandboxRef:rule.sandboxRef,
+          active:status==='active',status};
+      })};
   }
   selectSandbox(input:{profileRef:string;expectedRevision:number}) {
     if(!input||Object.keys(input).some(key=>!['profileRef','expectedRevision'].includes(key))||!Number.isSafeInteger(input.expectedRevision))
@@ -441,17 +550,38 @@ export class AuthorizationQuestions {
     const profile=this.options.profiles.find(item=>item.ref===input?.profileRef);
     if(!profile?.available)fail('此沙箱执行后端不可用');
     this.mutate(state=>{if(state.revision!==input.expectedRevision)throw new ProtocolError('REVISION_CONFLICT','沙箱已变化');
-      state.selectedRef=profile!.ref;state.profileChosen=true;state.revision++;for(const rule of state.rules)rule.active=false;});
+      state.selectedRef=profile!.ref;state.profileChosen=true;state.revision++;
+      const nextSelected={...profile!,revision:state.revision};
+      for(const rule of state.rules){
+        if(rule.revoked!==true)rule.active=resolveRuleStatus(rule,nextSelected,this.options.profiles)==='active';
+      }
+    });
     for(const questionId of this.waiters.keys())this.end(questionId,'stale','sandbox_changed');
     this.options.onChange?.();return this.sandboxSnapshot();
   }
   revokeRule(input:{ruleId:string;expectedRevision:number}) {
     if(!input||Object.keys(input).some(key=>!['ruleId','expectedRevision'].includes(key))||!Number.isSafeInteger(input.expectedRevision))
       throw new ProtocolError('INVALID_ARGUMENT','Invalid rule revocation');
+    const revokedWaiters:string[]=[];
     this.mutate(state=>{const rule=state.rules.find(item=>item.ruleId===input?.ruleId);
-      if(!rule||rule.revision!==input.expectedRevision)throw new ProtocolError('REVISION_CONFLICT','授权规则已变化');
-      rule.active=false;rule.revision++;state.revision++;for(const item of state.rules)item.active=false;});
-    for(const questionId of this.waiters.keys())this.end(questionId,'stale','rule_revoked');
+      if(!rule||rule.revision!==input.expectedRevision||rule.revoked===true)throw new ProtocolError('REVISION_CONFLICT','授权规则已变化');
+      const previousRevision=state.revision;
+      rule.revoked=true;rule.active=false;rule.revision++;state.revision++;
+      for(const item of state.rules){
+        if(item!==rule&&item.active&&item.sandboxRevision===previousRevision)item.sandboxRevision=state.revision;
+      }
+      for(const question of state.questions){
+        const sameTool=question.toolName===rule.toolName&&question.toolVersion===rule.toolVersion;
+        if(question.state==='pending'&&this.waiters.has(question.questionId)){
+          if(sameTool)revokedWaiters.push(question.questionId);
+          else if(question.sandbox.revision===previousRevision)question.sandbox.revision=state.revision;
+        }else if(question.state==='allowed'&&question.decision==='allow_task'&&this.taskConsents.has(question.questionId)
+          &&!sameTool&&question.sandbox.revision===previousRevision){
+          question.sandbox.revision=state.revision;
+        }
+      }
+    });
+    for(const questionId of revokedWaiters)this.end(questionId,'stale','rule_revoked');
     this.options.onChange?.();return this.sandboxSnapshot();
   }
   close():void {this.closed=true;for(const questionId of this.waiters.keys())this.end(questionId,'cancelled','host_closed');this.liveBindings.clear();this.taskConsents.clear();}
