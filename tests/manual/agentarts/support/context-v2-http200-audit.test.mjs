@@ -17,7 +17,7 @@ const goal = '合成上下文测试，首尾标记 FIXTURE-A FIXTURE-B。';
 
 test('HTTP 200 is independent of provider event, body and application validation', async t=>{
   const cases = [
-    ['explicit provider error after partial text',()=>sse([message('partial'),{event:'error',data:{message:'redacted fixture'}}]),
+    ['explicit provider error after partial text',()=>sse([message('partial'),{event:'error',data:{message:'redacted fixture',error_code:'AgentArts.103104'}}]),
       {},{},'response_schema','provider_failure'],
     ['OpenAI-shaped completion with valid usage',()=>json({choices:[{message:{content:'answer'},finish_reason:'stop'}],
       usage:{prompt_tokens:23,completion_tokens:2,total_tokens:25}}),{},{},'response_schema','event_shape'],
@@ -46,6 +46,10 @@ test('HTTP 200 is independent of provider event, body and application validation
         error=>error.code==='EXTERNAL_FAILURE'&&!error.message.includes('redacted fixture'));
       assert.equal(sends,1);
       assert.deepEqual([diagnostic.httpStatus,diagnostic.stage,diagnostic.schemaCategory],[200,stage,schemaCategory]);
+      if(schemaCategory==='provider_failure'){
+        assert.equal(diagnostic.providerErrorCode,'AGENTARTS.103104');
+        assert.deepEqual(diagnostic.terminalEvents,{taskEnd:false,end:false});
+      }
     }finally{port.close();}
   });
 });

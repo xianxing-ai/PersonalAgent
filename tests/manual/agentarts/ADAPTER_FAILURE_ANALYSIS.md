@@ -46,3 +46,25 @@ node --test tests/manual/agentarts/support/context-v2-http200-audit.test.mjs
 3. 对中文、多字节、工具包、长摘要以及设置的发送前边界使用离线矩阵。验证最终 `input_tokens + 已配置输出上限 ≤ context_window`，符合现有传输上限。超额、撤销、取消或来源改变触发零模型发送。平台支持可信设置且定位适配故障后，再安排最小数量真实合成正例与受控输出上限用例。
 4. 正常完成需要可信 trace 的输出 token 落在实际配置上限内、`stop` 与文本首尾标记相符、Runtime 终态及记账对应。低输出上限用例要求读回上限生效、受控 `length`/等效停止原因，结果对用户显示截断或未完成。无可核实输出配置或 finish reason 的部署，输出预留验收保留开放。
 5. 真实调用沿用本次授权的合成范围。先定位并通过离线矩阵，再安排受控请求。记录每次请求用途、调用次数、经允许披露的计量及复核人。完成真实平台读回后才更新接口目录和交付证据。
+
+## 2026-12-01 复核
+
+复核了原始合成探针回执。回执没有请求 ID、trace ID、目标模型版本或真实 token 用量。当前受信
+配置提供部署入口，历史请求仍无法使用平台只读 trace 接口唯一关联。
+
+本轮只向现有发布部署发送一次已授权的合成文本。可见请求为 12,672 UTF-8 字节。HTTP 200
+的 SSE 流包含明确的错误事件，未出现 `task_end` 或 `end`。适配器报告
+`response_schema/provider_failure` 和 `AGENTARTS.103104`。华为云将该码定义为控制器
+意图识别失败，可能涉及分类模型或意图定义。适配器识别并拒绝了明确的提供方失败。
+[华为云错误码说明](https://support.huaweicloud.com/lowcode-agentarts/agentarts_05_0228.html)
+
+本地请求 ID 为 `pa-de9d7c4c771c95f81b5216df60a2acc1-1`，北京时间 2026-12-01
+13:11:53 至 13:12:06。响应头没有返回 probe 可识别的 trace ID。分类器内的精确失败原因、
+输入和输出 token、输出上限仍待该部署的只读执行日志回证。脱敏回执存放在本地忽略目录
+`.cache/agentarts-context-budget/`，本轮部署配置无变更。
+
+可用 `node tests/manual/agentarts/support/check-context-budget-evidence.mjs <脱敏回执.json>` 核对后续证据。
+输入包含 `normal`、`output_limit` 和 `before_send_overflow` 三个 `cases`，字段及样例见
+[离线测试](support/check-context-budget-evidence.test.mjs)。校验逐案核对模型与 tokenizer 版本、相同请求 ID
+下的模型 span、输入/输出 token、实际输出上限及终止原因，也要求超限场景发送次数为零。
+命令只验证本地回执字段能否相互印证，验收人还需要核对回执来自同一次受信执行。
