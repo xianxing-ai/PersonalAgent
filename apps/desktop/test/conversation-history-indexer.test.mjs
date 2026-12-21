@@ -109,3 +109,25 @@ test('SQLite fences a stale owner and commits a whole batch with its checkpoint'
   second.commit({session:'a',revision:'version2',cursor:'',complete:true,at:2,messages:[]});
   assert.deepEqual(second.page(0,5),[]);
 });
+
+test('resuming after a transient original-read failure retries the same session before going idle',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'pa-history-read-retry-'));
+  let attempts=0;
+  const index=createConversationHistoryIndexer({
+    path:join(directory,'history.sqlite'),namespace:'retry-fixture',
+    safeStorage:{isEncryptionAvailable:()=>true,encryptString:text=>Buffer.from(text)},
+    listConversations:()=>[{id:'session',title:'session'}],
+    readMessages:()=>{
+      if(++attempts===1)throw Error('transient original read failure');
+      return [message('one','recoverable history phrase')];
+    }
+  });
+  t.after(()=>{index.close();rmSync(directory,{recursive:true,force:true});});
+  index.configure('enable');
+  await waitFor(()=>index.status().phase==='error');
+  index.configure('enable');
+  await waitFor(()=>index.status().phase==='idle');
+  assert.equal(attempts,2);
+  assert.equal(index.status().current,1);
+  assert.deepEqual((await index.search('recoverable',scope())).map(hit=>hit.title),['session']);
+});
