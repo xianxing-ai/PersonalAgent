@@ -6,7 +6,7 @@
 // 用法：node scripts/competition/verify-open-source-list.mjs [repoRoot]
 //       （node --test tests/contracts/open-source-list.test.mjs 亦调用本模块）
 
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join, dirname, resolve, relative, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -101,14 +101,14 @@ export function verifyOpenSourceList(repoRoot) {
 
   const owners = new Map();
   const directDeps = collectThirdPartyDirectDeps(repoRoot, owners);
-  const lockNames = new Set(Object.keys(lock.packages ?? {}).map((k) => k.replace(/^node_modules\//, '')).filter((n) => n && !n.includes('/packages/') && !n.startsWith('packages/') && !n.startsWith('apps/')));
-  for (const name of directDeps.keys()) lockNames.add(name);
-  const listed = parseListedPackages(docText, lockNames);
+  const listed = parseListedPackages(docText);
   const listedByName = new Map();
   for (const item of listed) {
     if (!listedByName.has(item.name)) listedByName.set(item.name, []);
     listedByName.get(item.name).push(item);
   }
+
+  const installedByDirectName = new Map();
 
   // 1) 每个第三方直接依赖必须登记
   for (const [name] of directDeps) {
@@ -130,7 +130,13 @@ export function verifyOpenSourceList(repoRoot) {
         errors.push(`直接依赖 ${name}（${owner || '.'}）在 package-lock.json 中没有可解析的安装位置`);
         continue;
       }
-      const installed = String(lockEntry.version ?? '');
+      const installed = typeof lockEntry.version === 'string' ? lockEntry.version : '';
+      if (!installed) {
+        errors.push(`直接依赖 ${name}（${owner || '.'}）在 package-lock.json 中没有有效的安装版本`);
+        continue;
+      }
+      if (!installedByDirectName.has(name)) installedByDirectName.set(name, new Set());
+      installedByDirectName.get(name).add(installed);
       const rows = listedByName.get(name);
       if (!rows.some((r) => versionMentioned(r.versionText, installed))) {
         errors.push(`${name}（${owner || '.'}）清单版本（${rows.map((r) => r.versionText).join('; ')}）与 lock 安装版本 ${installed} 不一致`);
@@ -138,9 +144,29 @@ export function verifyOpenSourceList(repoRoot) {
     }
   }
 
-  // 4) 清单里登记但仓库未依赖的 npm 名 → 提示（可能是写错名字）
-  for (const [name] of listedByName) {
-    if (!directDeps.has(name)) warnings.push(`清单登记了 ${name}，但工作区 package.json 未直接依赖它`);
+  // 2) 校验每行，不能让另一条正确的版本掩盖无效记录。
+  const lockVersionsByName = new Map();
+  for (const [location, entry] of Object.entries(lock.packages ?? {})) {
+    const name = /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)$/.exec(location)?.[1];
+    if (!name || typeof entry?.version !== 'string' || !entry.version) continue;
+    if (!lockVersionsByName.has(name)) lockVersionsByName.set(name, new Set());
+    lockVersionsByName.get(name).add(entry.version);
+  }
+  for (const [name, rows] of listedByName) {
+    const isDirect = directDeps.has(name);
+    const versions = (isDirect ? installedByDirectName : lockVersionsByName).get(name);
+    if (!isDirect && versions) warnings.push(`清单登记了 ${name}，但工作区 package.json 未直接依赖它`);
+    // 直接依赖缺失安装位置时已逐声明者报告。
+    if (isDirect && !versions) continue;
+    for (const row of rows) {
+      if (!versions) errors.push(`${name} 清单条目在 package-lock.json 中没有有效的安装版本`);
+      else if (![...versions].some((installed) => versionMentioned(row.versionText, installed))) {
+        // 单行直依赖的错版已在声明者循环报告。
+        if (isDirect && rows.length === 1) continue;
+        const message = `${name} 清单行版本 ${row.versionText || '(空)'} 与 lock 安装版本 ${[...versions].join('; ')} 不一致`;
+        errors.push(message);
+      }
+    }
   }
 
   return { ok: errors.length === 0, errors, warnings, scanned: directDeps.size, listed: listed.length };

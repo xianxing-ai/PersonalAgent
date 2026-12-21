@@ -117,3 +117,32 @@ test('直接依赖按声明者解析嵌套安装，不计无关传递依赖', ()
   const missing = verifyOpenSourceList(tmp);
   assert.ok(missing.errors.some((error) => error.includes('packages/a') && error.includes('没有可解析')));
 });
+
+test('负例：未知组件、重复错误版本和无关传递版本不能通过', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'osl-invalid-rows-'));
+  for (const part of ['docs/competition', 'apps', 'packages/a']) {
+    mkdirSync(join(tmp, part), { recursive: true });
+  }
+  writeFileSync(join(tmp, 'package.json'), JSON.stringify({ dependencies: { example: '^1.0.0' } }));
+  writeFileSync(join(tmp, 'packages/a/package.json'), JSON.stringify({ dependencies: { example: '^1.0.0' } }));
+  writeFileSync(join(tmp, 'package-lock.json'), JSON.stringify({ packages: {
+    'node_modules/example': { version: '1.0.1' },
+    'packages/a/node_modules/example': { version: '1.0.2' },
+    'node_modules/unrelated/node_modules/example': { version: '9.9.9' },
+  } }));
+  const doc = join(tmp, 'docs/competition', 'OPEN_SOURCE_LIST.md');
+  const validRows = '| Node.js | 24.15.x |\n| example | 1.0.1 |\n| example | 1.0.2 |\n';
+  writeFileSync(doc, validRows);
+  assert.equal(verifyOpenSourceList(tmp).ok, true, '允许同一包登记两个实际解析到的版本');
+
+  for (const [row, name, version] of [
+    ['| invented-npm-package | 2.0.0 |\n', 'invented-npm-package'],
+    ['| example | 8.8.8 |\n', 'example', '8.8.8'],
+    ['| example | 9.9.9 |\n', 'example', '9.9.9'],
+  ]) {
+    writeFileSync(doc, validRows + row);
+    const result = verifyOpenSourceList(tmp);
+    assert.equal(result.ok, false, `应拒绝虚假清单条目：${row.trim()}`);
+    assert.ok(result.errors.some((error) => error.includes(name) && (!version || error.includes(version))));
+  }
+});
