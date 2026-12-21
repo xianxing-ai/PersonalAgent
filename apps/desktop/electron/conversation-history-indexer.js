@@ -66,9 +66,9 @@ export function createConversationHistoryIndexer({path,namespace,safeStorage,lis
           schedule(Math.max(20,nextFull-Date.now()));
           return;
         }
-        const id=queue.shift();
+        const id=queue[0];
         const session=listConversations().find(item=>item.id===id);
-        if(!session) {schedule();return;}
+        if(!session) {queue.shift();schedule();return;}
         const scope={deadline:new Date(Date.now()+30000).toISOString(),signal:AbortSignal.timeout(30000)};
         const records=new Map();
         for(const message of readMessages(id,scope)) {
@@ -82,12 +82,14 @@ export function createConversationHistoryIndexer({path,namespace,safeStorage,lis
         if(saved?.revision===version&&saved.complete) {
           completed.set(id,Boolean(session.archived));
           lastCommit=Math.max(lastCommit??0,saved.updated);
+          queue.shift();
           schedule();
           return;
         }
         completed.delete(id);
         const offset=saved?.revision===version?entries.findIndex(([messageId])=>messageId===saved.cursor)+1:0;
         pending={id,key,session,entries,version,records,offset};
+        queue.shift(); // Pending work owns the item only after all preparatory reads succeed.
       }
       const {id,key,session,entries,records,version}=pending;
       const rows=[];
