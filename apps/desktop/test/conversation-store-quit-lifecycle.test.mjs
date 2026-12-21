@@ -36,15 +36,16 @@ const browserWindow=readDraft=>{
 };
 
 test('unknown draft preflight remains cancellable and does not close Conversations',async t=>{
-  let saved=false,retries=0,closes=0;
+  let saved=false,retries=0,closes=0,indexCloses=0;
   const failures=[],window=browserWindow(()=>saved);
   const preflight=createDraftQuitPreflight({windows:()=>[window],retry:()=>retries++,onFailure:error=>failures.push(error.message)});
   t.after(()=>preflight.cancel());
   const app=new EventEmitter();
-  app.once('will-quit',evaluate({conversations:{close(){closes++;}},weatherCardHost:undefined,console}));
+  app.once('will-quit',evaluate({conversationMemoryIndex:{close(){indexCloses++;}},
+    conversations:{close(){closes++;}},weatherCardHost:undefined,console}));
   assert.equal(preflight.allow(),false);
   await turn();
-  assert.equal(retries,0);assert.equal(closes,0);
+  assert.equal(retries,0);assert.equal(closes,0);assert.equal(indexCloses,0);
   assert.match(failures.at(-1),/草稿保存未确认/);
   preflight.cancel();
   saved=true;
@@ -54,16 +55,18 @@ test('unknown draft preflight remains cancellable and does not close Conversatio
   assert.equal(preflight.commit(),true);
   app.emit('will-quit');app.emit('will-quit');
   assert.equal(closes,1,'one accepted quit closes the connection once');
+  assert.equal(indexCloses,1,'one accepted quit stops the background index once');
 });
 
 test('confirmed quit logs a fixed close diagnostic and still releases other resources',()=>{
   const sequence=[],diagnostics=[];
   const app=new EventEmitter();
-  app.once('will-quit',evaluate({conversations:{close(){sequence.push('conversations');throw Error('PRIVATE_DB_PATH');}},
+  app.once('will-quit',evaluate({conversationMemoryIndex:{close(){sequence.push('history-index');}},
+    conversations:{close(){sequence.push('conversations');throw Error('PRIVATE_DB_PATH');}},
     weatherCardHost:{dispose(){sequence.push('weather');}},
     console:{error(value){diagnostics.push(value);}}}));
   assert.doesNotThrow(()=>app.emit('will-quit'));
-  assert.deepEqual(sequence,['conversations','weather']);
+  assert.deepEqual(sequence,['history-index','conversations','weather']);
   assert.deepEqual(diagnostics,['[conversations] close failed after committed quit']);
   assert.equal(diagnostics[0].includes('PRIVATE_DB_PATH'),false);
 });
