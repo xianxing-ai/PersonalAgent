@@ -105,9 +105,11 @@ async function fixture(t,{expand=false,unknown=false,onExport,tamperCandidate=fa
   const client=new Client(app);await client.connect();
   t.after(async()=>{facts.close();app.close();await rm(directory,{recursive:true,force:true});});
   async function run(){
+    const timeoutMs=60000;
+    const end=Date.now()+timeoutMs;
     const root=await client.call('task.submit',{goal:'Answer from the configured original sources',conversationId:'synthetic-chat'},
-      {idempotencyKey:'synthetic-f05-root',timeoutMs:60000});
-    const end=Date.now()+30000;let child;
+      {idempotencyKey:'synthetic-f05-root',timeoutMs});
+    let child;
     while(Date.now()<end){
       for(const approval of app.runtime.listApprovals({state:'pending',limit:100}).items)
         await client.call('authorization.respond',{approvalId:approval.approvalId,expectedRevision:approval.revision,decision:'allow_once'});

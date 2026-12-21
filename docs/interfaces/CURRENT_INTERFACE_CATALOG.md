@@ -1,5 +1,12 @@
 # 当前接口目录与冻结登记
 
+## 2026-11-25 Context V2 领域与预算（provisional）
+
+`@personal-agent/context` 提供候选来源引用、固定输入与输出预留预算、必选项保护、
+候选排序和不可信正文组装。完整请求测量由受信宿主提供。仅计量 goal 的结果
+不能用于完整请求预算。此增量交付离线领域包，既有 Runtime、Desktop 和 AgentArts
+传输继续走原入口。接口、兼容性及验证见 [Context V2-01](../../packages/context/README.md)。
+
 > 待办条件更新（provisional）：MOD-20 的 todo.update 与 TodoUpdateInput 接受可选正整数 expectedRevision；与当前条目 revision 不一致时返回 REVISION_CONFLICT，保留原条目及提醒。未提供时保留旧行为。该检查仅覆盖现有单进程同步存储边界，不声明跨进程事务；F11 的工作流接线与真实服务验收另行交付。
 
 ## 2026-11-11 失败自愈决策（provisional）
