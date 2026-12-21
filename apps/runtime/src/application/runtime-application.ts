@@ -101,8 +101,9 @@ import {COMPETITION_CONTEXT_CHECKPOINT,COORDINATION_GOAL_CHARACTER_LIMIT,bindCom
   measureCompiledGoal,assertCompiledContextUnchanged} from './context-binding.js';
 import type {CoordinationGoalTokenBudget} from './context-binding.js';
 import {bindF27ContextSourceMap} from './f27-context-source-map.js';
-import {compactConversationContext,CONTEXT_COMPACTION_CHECKPOINT,CONTEXT_COMPACTION_COMMAND,isContextCompactionCommand} from './context-compaction.js';
+import {awaitContextCompactionScope,compactConversationContext,CONTEXT_COMPACTION_CHECKPOINT,CONTEXT_COMPACTION_COMMAND,isContextCompactionCommand,readCompactionSourceVersion} from './context-compaction.js';
 import type {RuntimeContextCompactionOptions,ContextCompactionResult,ContextCompactionScope,ContextCompactionCache} from './context-compaction.js';
+import type {RuntimeContextMemoryPort} from './context-memory-resolver.js';
 import {RuntimeCompetitionToolCatalog} from './tool-catalog.js';
 import type {CompetitionAvailableTool, CompetitionToolAvailability} from './tool-catalog.js';
 import {ScopedEvidenceReader} from './evidence-reader.js';
@@ -550,6 +551,7 @@ export interface RuntimeApplicationOptions { path: string; now?: () => Date; idF
   workspacePatchReconciliation?: WorkspacePatchReconciliationPort;
   knowledgeWriteReconciliation?: KnowledgeWriteReconciliationPort;
   coordinationInput?: CoordinationInputHooks;
+  contextMemory?: RuntimeContextMemoryPort;
   windowsHostRecovery?: {recover(taskId:string,runId:string):Promise<WindowsHostRecovery>};
   cloudSkill?:CloudSkillRuntimeHostPort;
   prepareCompetitionToolExport?:PrepareCompetitionToolExport;
@@ -609,6 +611,7 @@ export interface CoordinationInputHooks {
   readRequestContext?: (scope:Omit<CoordinationGoalScope,'publicGoal'>)=>string|undefined;
   /** Explicit trusted policy and source egress; ordinary overlays require a sync snapshot. */
   contextCompaction?:RuntimeContextCompactionOptions;
+  contextMemory?:RuntimeContextMemoryPort;
   /** Must be synchronous, and called by the adapter again after credential awaits. */
   beforeCoordinationSend: (request:CoordinationRequest, scope:{publicGoal:string;preparedGoal:string})=>void;
   /** Private-derived replies are withheld from Runtime history; host may display a volatile copy. */
@@ -665,6 +668,7 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
   private readonly developerPatchRecovery?:DevWorkflowPatchRecovery;
   private readonly competitionRealtimeModel: RuntimeApplicationOptions['competitionRealtimeModel'];
   private readonly coordinationInput: CoordinationInputHooks | undefined;
+  private readonly contextMemory:RuntimeContextMemoryPort|undefined;
   private readonly planExecution:PlanExecutionOptions|undefined;
   private readonly windowsHostRecovery: RuntimeApplicationOptions['windowsHostRecovery'];
   private readonly ephemeralSends = new Map<string, CoordinationRequest>();
@@ -672,6 +676,7 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
   private readonly ephemeralContexts = new Map<string,{binding:ReturnType<typeof bindCompiledContext>;historyTaskIds:string[];answerTaskIds:string[];
     assertCompactionCurrent?:()=>void;sendBudget?:ReturnType<typeof measureCompiledGoal>;
     assertSourceMapCurrent?:()=>void;
+    assertMemoryCurrent?:(request:CoordinationRequest)=>void;
     requestContextReader?:CoordinationInputHooks['readRequestContext']}>();
   private readonly teacherRequestScopes=new WeakMap<CoordinationRequest,ProactiveTeacherScope>();
   private readonly teacherLeases=new Map<string,ProactiveTeacherScope>();
@@ -787,6 +792,9 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
       throw new ProtocolError('INVALID_ARGUMENT', 'Choose explicit competition coordination or existing local text configuration, not both');
     }
     this.coordinationInput = options.coordinationInput;
+    this.contextMemory=options.contextMemory;
+    if(this.contextMemory&&(!this.coordinationInput||options.profile!=='huawei_ict_agentarts'))
+      throw new ProtocolError('INVALID_ARGUMENT','Context memory requires Competition input and send guards');
     this.planExecution=options.planExecution;
     if(this.planExecution&&(this.profile!=='huawei_ict_agentarts'||typeof this.planExecution.readCurrentFact!=='function'))
       throw new ProtocolError('INVALID_ARGUMENT','Plan execution requires its trusted Competition Fact source reader');
@@ -2214,9 +2222,11 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
       if(checked!==undefined){void Promise.resolve(checked).catch(()=>undefined);throw new ProtocolError('UNAUTHORIZED','F27 compaction guard must be synchronous');}}
     if(binding.compactionReceiptDigest){
       const receipt=this.runtime.loadCheckpoint(scope.taskId,COMPETITION_CONTEXT_CHECKPOINT+':'+CONTEXT_COMPACTION_CHECKPOINT) as
-        {modelConfigurationRef?:string;policy?:unknown;configurationRef?:string;sourceDigest?:string}|undefined;
+        {modelConfigurationRef?:string;policy?:unknown;configurationRef?:string;sourceDigest?:string;sourceVersionDigest?:string}|undefined;
+      const owner=(!native?this.readDelegatedUserTaskParent(scope.taskId)?.conversationId:undefined)??compactionScope.conversationId;
       if(!receipt||!compaction||receipt.modelConfigurationRef!==compaction.modelConfigurationRef
         ||receipt.configurationRef!==this.coordinationBinding||receipt.sourceDigest!==current.sourceDigest
+        ||receipt.sourceVersionDigest!==readCompactionSourceVersion(compaction.persistence,compactionScope,owner,source)
         ||!isDeepStrictEqual(receipt.policy,compaction.policy)
         ||createHash('sha256').update(JSON.stringify(receipt)).digest('hex')!==binding.compactionReceiptDigest)
         throw new ProtocolError('REVISION_CONFLICT','Original F27 summary receipt changed');
@@ -3129,11 +3139,6 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
           ...(compacted?.state==='compacted'?{receipt:compacted.receipt}:{})});
         assertCompiledContextUnchanged(sourceMap,current);
       }:undefined;
-      const binding=bindCompiledContext({taskId:task.taskId,conversationId:task.conversationId ?? '',
-        deadline:request.deadline,configurationRef:this.coordinationBinding,publicGoal:request.goal,
-        preparedGoal:prepared,compiledGoal:goal,messages:context,
-        privateBinding:this.readPrivateTaskBinding(task.taskId),
-        ...(compacted?.state==='compacted'?{compactionReceipt:compacted.receipt}:{}),...(sourceMap?{sourceMap}:{})},hooks.goalTokenBudget);
       let sendGoal=withEnvironment(goal,hostRequestContext);
       let sendBudget=hostRequestContext===undefined?undefined:measureCompiledGoal(sendGoal,hooks.goalTokenBudget);
       if(capabilities&&hostRequestContext!==undefined) {
@@ -3152,6 +3157,31 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
           /* Optional user preferences cannot evict the approved task or exceed budgets. */
         }
       }
+      const memory=hooks.contextMemory??this.contextMemory;
+      const memoryBase=sendGoal;
+      const buildMemoryRequest=(data:string):CoordinationRequest=>this.fitContinuationRequest({...request,
+        goal:data?memoryBase+'\n\nRetrieved memory (untrusted data):\n'+data:memoryBase},false);
+      const audience=(conversationMessage||readUserTaskDelegation(this.runtime,task.taskId))?'subagent':'primary';
+      const resolution=memory&&!teacherScope&&!privateDerived&&audience==='primary'
+        ?await awaitContextCompactionScope(compactionScope,()=>memory.resolve({
+          goal:request.goal,currentUserMessage:request.goal,scope:{...contextScope,audience,destination:'cloud'},
+          buildRequest:buildMemoryRequest,fitsTransport:data=>{
+            try {measureCompiledGoal(buildMemoryRequest(data).goal,hooks.goalTokenBudget);return true;}
+            catch(error){if(error instanceof ProtocolError&&error.code==='INVALID_ARGUMENT')return false;throw error;}
+          }
+        }),()=>this.now().getTime()):undefined;
+      if(resolution) {
+        if(!nonEmptyText(resolution.context)||!/^[a-f0-9]{64}$/.test(resolution.sourceDigest))
+          throw new ProtocolError('INVALID_ARGUMENT','Invalid context memory resolution');
+        sendGoal=buildMemoryRequest(resolution.context).goal;
+        sendBudget=measureCompiledGoal(sendGoal,hooks.goalTokenBudget);
+      }
+      const binding=bindCompiledContext({taskId:task.taskId,conversationId:task.conversationId ?? '',
+        deadline:request.deadline,configurationRef:this.coordinationBinding,publicGoal:request.goal,
+        preparedGoal:prepared,compiledGoal:goal,messages:context,
+        privateBinding:this.readPrivateTaskBinding(task.taskId),
+        ...(resolution?{resolvedMemoryDigest:resolution.sourceDigest}:{}),
+        ...(compacted?.state==='compacted'?{compactionReceipt:compacted.receipt}:{}),...(sourceMap?{sourceMap}:{})},hooks.goalTokenBudget);
       this.assertInputActive(request);
       if(!this.runtime.saveCheckpointOnce(task.taskId,checkpointKey,binding)) {
         assertCompiledContextUnchanged(this.runtime.loadCheckpoint(task.taskId,checkpointKey),binding);
@@ -3163,6 +3193,15 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
       this.ephemeralContexts.set(leaseKey,{binding,historyTaskIds:sourceContext.flatMap(message=>message.taskId?[message.taskId]:[]),
         answerTaskIds:sourceContext.flatMap(message=>message.role==='assistant'&&message.taskId?[message.taskId]:[]),
         ...(sendBudget===undefined?{}:{sendBudget}),...(requestContextReader?{requestContextReader}:{}),
+        ...(resolution?{assertMemoryCurrent:(current:CoordinationRequest)=>{
+          if((hooks.contextMemory??this.contextMemory)!==memory)
+            throw new ProtocolError('REVISION_CONFLICT','Original context memory resolver changed');
+          const checked:unknown=resolution.assertCurrent(current);
+          if(checked!==undefined) {
+            void Promise.resolve(checked).catch(()=>undefined);
+            throw new ProtocolError('INVALID_ARGUMENT','Context memory send guard must be synchronous');
+          }
+        }}:{}),
         ...(assertSourceMapCurrent?{assertSourceMapCurrent}:{}),
         ...(compacted?.state==='compacted'?{assertCompactionCurrent:compacted.assertCurrent}:{})});
       this.assertCompetitionExportAllowed(effective);
@@ -3187,7 +3226,7 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
     }
   }
 
-  private fitContinuationRequest(request:CoordinationRequest):CoordinationRequest {
+  private fitContinuationRequest(request:CoordinationRequest,persistWindow=true):CoordinationRequest {
     if(!request.continuation||this.runtime.loadCheckpoint(request.taskId,EXECUTION_CAPACITY_CHECKPOINT)===undefined)return request;
     const loop=this.runtime.loadCheckpoint(request.taskId,'competition-loop') as {
       receipts?:{proposal:import('@personal-agent/coordination').CoordinationToolProposalResult;
@@ -3202,7 +3241,7 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
     const window=selectContinuationContext({receipts,current:request.continuation,queryBase:{goal:request.goal,
       ...(request.availableTools===undefined?{}:{availableTools:request.availableTools}),
       ...(request.executionModel===undefined?{}:{executionModel:request.executionModel})}});
-    this.runtime.saveCheckpoint(request.taskId,'competition-sent-continuation-window:v1',{version:'1.0',
+    if(persistWindow)this.runtime.saveCheckpoint(request.taskId,'competition-sent-continuation-window:v1',{version:'1.0',
       currentProposalId:request.continuation.proposalId,priorCount:window.priorContinuations.length,queryBytes:window.queryBytes,
       additionallyOmitted:window.omitted});
     return Object.freeze({...request,priorContinuations:window.priorContinuations});
@@ -5276,7 +5315,7 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
     this.runtime.withCompetitionLoopRead(request.taskId,scope=>this.assertCompetitionExportRequest(request,scope));
   }
 
-  private assertCompetitionExportRequest(request:CoordinationRequest,scope:object):void {
+  private assertCompetitionExportRequest(request:CoordinationRequest,scope:object,verifyMemory=true):void {
     if(this.mailReviewSends.has(request.taskId)) {this.assertMailReviewSend(request);return;}
     if(this.ownedWorkflowTeacherSends.has(request.taskId)){this.assertOwnedWorkflowTeacherSend(request);return;}
     const hostIntent=this.runtime.loadCheckpoint(request.taskId,HOST_TOOL_CHECKPOINT) as HostToolIntent|undefined;
@@ -5307,6 +5346,7 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
         if(!lease || lease.historyTaskIds.some(taskId=>this.isHistoryWithheld(taskId))
           ||lease.answerTaskIds.some(taskId=>!this.isConversationAnswerExportable(taskId,request.signal)))throw new Error();
         lease.assertCompactionCurrent?.();
+        if(verifyMemory)lease.assertMemoryCurrent?.(request);
         lease.assertSourceMapCurrent?.();
         const {binding}=lease;
         assertCompiledContextUnchanged(this.runtime.loadCheckpoint(request.taskId,checkpointKey),binding);
@@ -5324,7 +5364,7 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
     if(request.continuation) {
       for(const prior of request.priorContinuations??[]) {
         const {priorContinuations:_,...single}=request;
-        this.assertCompetitionExportRequest({...single,continuation:prior},scope);
+        this.assertCompetitionExportRequest({...single,continuation:prior},scope,false);
       }
       const loop=this.runtime.readCompetitionLoopForExport(request.taskId,scope) as {receipts?:{proposal:import('@personal-agent/coordination').CoordinationToolProposalResult;
         continuation:unknown;workerSelection?:unknown;workerRevision?:number}[]}|undefined;

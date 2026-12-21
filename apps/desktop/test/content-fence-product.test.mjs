@@ -112,7 +112,14 @@ test('main startup wraps tools and preload still carries the desktop action chan
   assert.match(main, /contentFence=createContentFenceProduct/);
   assert.match(main, /resolveRootEgressTaskId\(runtimeApplication,taskId\)/);
   assert.match(main, /beforeToolAuthorize:\s*(?:async\s*)?(?:\(\s*input\s*\)|input)\s*=>\s*(?:\{[^}]*contentFence\?\.beforeAuthorize\(input\)|[^\n;]*contentFence\?\.beforeAuthorize\(input\))/);
-  assert.match(main, /onTaskTerminal: taskId => contentFence\?\.clearTask\(taskId\)/);
+  const terminal = main.match(/onTaskTerminal: (taskId => \{[\s\S]*?\n        \}),/)?.[1];
+  assert.ok(terminal);
+  const effects = [];
+  const notify = Function('contentFence','conversationMemoryIndex','conversations','return ('+terminal+')')(
+    {clearTask:id=>effects.push(['clear',id])},{markDirty:id=>effects.push(['refresh',id])},
+    {turns:new Map([['task',{conversationId:'owner'}]])});
+  notify('task');
+  assert.deepEqual(effects,[['clear','task'],['refresh','owner']]);
   assert.match(main, /conversationTools=contentFence\.wrapTools\(conversationTools\)/);
   assert.match(main, /name === 'contentFence\.state'/);
   assert.match(main, /contentFence:contentFence\?\.snapshot\(\)/);

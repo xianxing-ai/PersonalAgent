@@ -7,9 +7,11 @@ import {canRetryConversationMigration,inspectPendingConversationMigration,openCo
 
 // Desktop-owned metadata. Runtime still owns task state and results.
 export class Conversations {
-  constructor(file, {sharedMain = false} = {}) {
+  constructor(file, {sharedMain = false, beforeMessageEdit, onMessageChange} = {}) {
     this.file = file;
     this.sharedMain = sharedMain;
+    this.beforeMessageEdit=beforeMessageEdit;
+    this.onMessageChange=onMessageChange;
     this.workspaceHistory = false;
     this.loadedVersion=4;
     this.store=undefined;
@@ -207,6 +209,8 @@ export class Conversations {
       this.recentActivityTimes = undefined;
       this.recentWorkspaceSessions = undefined;
     } else if (typeof goal === 'string' && goal.trim()) this.recordSessionActivity(conversationId, turns.get(taskId).createdAt);
+    if (previous?.conversationId && previous.conversationId !== conversationId) this.onMessageChange?.(previous.conversationId);
+    this.onMessageChange?.(conversationId);
   }
   validateLiveMessage(message) {
     if (!message || typeof message !== 'object' || Array.isArray(message) ||
@@ -226,6 +230,7 @@ export class Conversations {
         throw Error('Live 对话消息标识冲突');
       }
       if (prior.text === valid.text) return {...prior};
+      this.beforeMessageEdit?.(valid.conversationId);
       const updated = {...prior, text: valid.text};
       const messages = new Map(this.messages);
       messages.set(valid.id, updated);
@@ -235,6 +240,7 @@ export class Conversations {
       this.messages = messages;
       this.advanceMessageDisplayIndex(updated,previousMessages);
       this.messageRevision++;
+      this.onMessageChange?.(valid.conversationId);
       return {...updated};
     }
     const messages = new Map(this.messages);
@@ -246,6 +252,7 @@ export class Conversations {
     this.advanceMessageDisplayIndex(valid,previousMessages);
     this.recordSessionActivity(valid.conversationId,valid.createdAt);
     this.messageRevision++;
+    this.onMessageChange?.(valid.conversationId);
     return {...valid};
   }
   advanceMessageDisplayIndex(message,previousMessages) {
@@ -290,6 +297,16 @@ export class Conversations {
   messagesFor(surface,conversationId) {
     return [...this.messages.values()].filter(message => (surface === undefined || message.surface === surface)&&(!conversationId||message.conversationId===conversationId))
       .sort((a,b) => Date.parse(a.createdAt)-Date.parse(b.createdAt)).map(message => ({...message}));
+  }
+  summarySourceVersion(conversationId,messages) {
+    if(this.closed||this.migrationUncertain)throw Error('原会话来源不可用');
+    if(this.store){
+      const ids=messages.map(message=>message.id).filter(id=>this.messages.get(id)?.conversationId===conversationId);
+      return this.store.messageVersion(ids);
+    }
+    if(this.legacyBytes && readFileSync(this.file).equals(this.legacyBytes))return 'legacy';
+    if(this.file && !this.legacyBytes && !existsSync(this.file))return 'empty';
+    throw Error('原会话来源版本已变化');
   }
   deriveChanges(turns,messages,preferences,sessions,activeSessions){
     const changes=[];

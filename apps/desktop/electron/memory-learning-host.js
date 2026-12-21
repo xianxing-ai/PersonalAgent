@@ -105,6 +105,9 @@ export function createMemoryLearningHost({profile, privateMemory, learningApplic
         lastPlannedAt};
     },
     planDuplicates: refreshDuplicates,
+    readContextPreferences(goal) {
+      return structuredClone(selectPromptPreferences(preferences,typeof goal==='string'?goal:''));
+    },
     preferencePrompt(goal) {
       return formatPreferenceSystemPrompt(selectPromptPreferences(preferences, typeof goal === 'string' ? goal : ''));
     },

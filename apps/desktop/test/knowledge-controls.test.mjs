@@ -26,6 +26,7 @@ test('knowledge controls preserve read/delivery/binding distinctions and refresh
             notices:[{id:'a'.repeat(64),delivered:false,summary:'公共来源更新'}]};
           const controls = mountKnowledgeControls(document.querySelector('main'), async (name,payload) => {
             window.calls.push({name,payload});
+            if(name==='memory.history.search')return {hits:[{title:'归档会话',role:'user',excerpt:'SQLite <img> 迁移决定'}]};
             if(name==='knowledge.watch.status')return structuredClone(state);
             if(name==='knowledge.watch.read'){state.notices[0].readAt=new Date().toISOString();return {accepted:true};}
             if(name==='knowledge.watch.pause'){topic.state='paused';item.state='paused';item.answer={kind:'withheld',reason:'user_paused'};return {state:'paused'};}
@@ -54,6 +55,11 @@ test('knowledge controls preserve read/delivery/binding distinctions and refresh
     assert.equal(await page.title(), 'Knowledge controls fixture');
     assert.equal(page.url(), `${url}/`);
     await page.getByRole('heading', {name: '知识关注与增量更新'}).waitFor();
+    await page.getByRole('textbox',{name:'会话历史关键词'}).fill('SQLite');
+    await page.getByRole('button',{name:'检索会话'}).click();
+    await page.getByText('SQLite <img> 迁移决定',{exact:true}).waitFor();
+    assert.equal(await page.locator('[data-history-results] img').count(),0);
+    assert.deepEqual(await page.evaluate(()=>calls.find(call=>call.name==='memory.history.search').payload),{query:'SQLite'});
     assert.equal(await page.locator('[data-bind-topic]').isDisabled(), true);
     await page.getByRole('button', {name:'标记已读'}).click();
     await page.getByText('系统投递未确认 · 用户已读').waitFor();

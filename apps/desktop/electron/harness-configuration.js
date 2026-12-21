@@ -26,7 +26,10 @@ export function upgradeSavedContextDefaults(harness) {
 
 /** Shared validation inside the existing encrypted model configuration host. */
 export function validateContextConfiguration(value) {
-  if(!keys(value,['enabled','modelId','configurationRef','maxOutputTokens','policy'])||typeof value.enabled!=='boolean')fail();
+  if(!keys(value,['enabled','modelId','configurationRef','maxOutputTokens','policy','structuredEnabled','persistentCacheEnabled'])
+    ||typeof value.enabled!=='boolean'||value.structuredEnabled!==undefined&&typeof value.structuredEnabled!=='boolean'
+    ||value.persistentCacheEnabled!==undefined&&typeof value.persistentCacheEnabled!=='boolean'
+    ||value.persistentCacheEnabled===true&&value.structuredEnabled!==true)fail();
   const settings=value.enabled||value.modelId!==undefined||value.configurationRef!==undefined||value.maxOutputTokens!==undefined||value.policy!==undefined;
   if(!settings)return {enabled:false};
   if(!text(value.modelId)||!text(value.configurationRef)||!positive(value.maxOutputTokens)

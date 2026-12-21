@@ -42,6 +42,13 @@ export function mountKnowledgeControls(container, invoke) {
     </form>
     <p class="notice" data-search-status role="status"></p>
     <div class="knowledge-results" data-results></div>
+    <h3 class="memory-subhead">会话历史</h3>
+    <form class="knowledge-search-form memory-search" data-history-search>
+      <input type="text" name="query" aria-label="会话历史关键词" placeholder="跨会话检索本机历史…" maxlength="256" required>
+      <button class="btn" type="submit">检索会话</button>
+    </form>
+    <p class="notice" data-history-status role="status"></p>
+    <div class="knowledge-results" data-history-results></div>
     <header class="settings-heading"><h2>知识关注与增量更新</h2><p>只使用已绑定的当前事实。</p></header>
     <div class="settings-list">
       <div class="setting-row">
@@ -76,6 +83,10 @@ export function mountKnowledgeControls(container, invoke) {
   const searchStatus = section.querySelector('[data-search-status]');
   const resultsContainer = section.querySelector('[data-results]');
   const searchButton = form.querySelector('button');
+  const historyForm = section.querySelector('[data-history-search]');
+  const historyStatus = section.querySelector('[data-history-status]');
+  const historyResults = section.querySelector('[data-history-results]');
+  const historyButton = historyForm.querySelector('button');
 
   const watchStatus = section.querySelector('[data-watch-status]');
   const watchNamespace = section.querySelector('[data-watch-namespace]');
@@ -120,6 +131,27 @@ export function mountKnowledgeControls(container, invoke) {
       searching = false;
       searchButton.disabled = !current?.available;
     }
+  });
+
+  historyForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if(historyButton.disabled)return;
+    const query=historyForm.elements.query.value.trim();
+    if(!query)return;
+    historyButton.disabled=true;
+    historyStatus.textContent='正在检索会话历史…';
+    historyResults.replaceChildren();
+    try {
+      const {hits}=await invoke('memory.history.search',{query});
+      historyStatus.textContent=hits.length?`找到 ${hits.length} 条会话片段。`:'未找到相关会话片段。';
+      historyResults.innerHTML=hits.map(hit=>`
+        <article class="task watch-card">
+          <p class="watch-meta"><strong>${escape(hit.title)}</strong> · ${hit.role==='user'?'用户':'助手'}</p>
+          <p class="source-excerpt">${escape(hit.excerpt)}</p>
+        </article>`).join('');
+    } catch(error) {
+      historyStatus.textContent=error.message||'会话历史检索失败。';
+    } finally {historyButton.disabled=false;}
   });
 
   refreshWatchBtn.addEventListener('click', async () => {

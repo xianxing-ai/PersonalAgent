@@ -10,7 +10,7 @@ export interface ModelContextProfile {
 }
 
 export type ContextMeasurement = {
-  readonly scope: 'full_provider_request' | 'goal_only';
+  readonly scope: 'full_provider_request' | 'goal_only' | 'visible_transport_request';
   readonly characterCount: number;
   readonly utf8Bytes: number;
 } & (
@@ -44,7 +44,8 @@ function validCount(value: number): boolean {
 }
 
 function inputSize(measurement: ContextMeasurement, tokenizerRef?: string): number {
-  if (measurement.scope !== 'full_provider_request') {
+  if (measurement.scope !== 'full_provider_request'
+    && !(measurement.scope === 'visible_transport_request' && measurement.state === 'unmeasured' && tokenizerRef === undefined)) {
     throw new TypeError('Context budget requires a full provider request');
   }
   if (!validCount(measurement.characterCount) || !validCount(measurement.utf8Bytes)

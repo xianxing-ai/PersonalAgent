@@ -431,3 +431,28 @@ Fake Model 只验证 Runtime、Agent、持久化和桌面显示链路，不代�
 停止立即冻结当前输出并释放输入占位，任务取消与语音停止独立进行，不等待慢读回或语音清理。尚未受理的旧请求如迟到返回，也会被取消，不能清理新草稿或解锁另一条请求。已落账 `cancelRequested=true` 的历史任务在重开窗口后同样不阻塞发送。
 
 `waiting_reconciliation`、云端 inflight/unknown、原工具结果及 Evidence 继续保留为真实状态。到期或重启不能证明原操作已停止；已知缺少云端可信读回时显示原因并禁用「核实并结束」，既有原生核实与已验证失败回执入口仍保留。界面截断不声明外部副作用撤回，也不删除 checkpoint。公共 wire、Schema、依赖与数据库迁移均不变。
+## Context V2 试用设置
+
+Competition 设置的「记忆 → 会话历史」可跨会话检索本机用户对话（含归档）。
+首次检索按原记录建索引，之后按已提交的会话变更刷新。结果展示前重新读回原文；
+已扣留或移除的来源不会复用旧片段。索引在本机进程内重建。Wiki 仍从原笔记检索
+入口读取，文件系统来源的公开投影也需要在实际发送前核查原引用版本。
+
+2026-11-26 使用隔离的实际 Electron 主进程、预加载和设置页，从原始会话文件
+检索到当前和归档会话。普通对话窗口直接调用该检索入口被拒绝。
+复验入口为 `node apps/desktop/test/conversation-memory-smoke.cjs`。
+
+历史检索中断后，下次查询会重建尚未完成的消息。结果按原消息去重，撤回或已失效的候选
+会继续让位给其余可见来源，最多返回十条。回归用例位于 `test/conversation-memory-index.test.mjs`。
+
+Competition 的「模型 → 开发者 Harness」可分别启用结构化摘要和加密本地缓存。默认
+沿用已保存的压缩设置。缓存位于用户数据目录的 `context-memory.sqlite`，原消息仍由
+现有会话存储管理。缓存绑定参与摘要的原消息及其 SQLite 修订号，编辑后恢复同样的正文会产生新绑定。
+Windows 加密不可用时缓存配置不可用，原始会话数据无需迁移。
+
+受信宿主可选用 `PERSONAL_AGENT_CONTEXT_MEMORY_PROFILE` 提供当前 AgentArts 部署的 JSON
+预算配置，字段为 `deploymentVersion`、`modelRef`、`contextWindowTokens`、
+`maxOutputTokens`、`safetyMarginTokens`、`unmeasuredInputLimitBytes`。只有部署和模型
+匹配且请求明确绑定执行模型时，才挑选相关的、有效的用户确认公开事实。此配置使用原 AgentArts 序列化后的完整
+可见请求字节数，模型内部 token 仍为 `unmeasured`。默认不会把私人偏好或其他会话资料
+从记忆库交给云端，子助手不读取这一记忆出口。

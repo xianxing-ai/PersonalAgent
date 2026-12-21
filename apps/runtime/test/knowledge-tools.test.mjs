@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {openReadOnlyVault} from '@personal-agent/knowledge/filesystem';
 import {InMemoryAuthorizationPolicy} from '@personal-agent/policy';
 import {ToolGateway, toolArgumentsDigest} from '@personal-agent/tool-gateway';
 import {createTrustedKnowledgeTools} from '../dist/application/knowledge-tools.js';
@@ -78,6 +82,42 @@ test('public exact query/source revision projects bounded data; switch rejects o
   f.change({configRevision: 2});
   assert.throws(() => exported.project({taskId: 'task', proposalId: 'p', result, signal: invocation.signal}));
   await assert.rejects(f.gateway.invoke(f.invocation(f.read, {...f.input, configRevision: 2}, 'task-old-approval')));
+});
+
+test('confirmed public Wiki result is rejected after the original file changes before final send',async t=>{
+  const folder=mkdtempSync(join(tmpdir(),'pa-citation-recall-'));
+  t.after(()=>rmSync(folder,{recursive:true,force:true}));
+  const note=join(folder,'reference.md');
+  writeFileSync(note,'## SQLite\noriginal citation\n');
+  const binding={sourceId:'fixture',configRevision:1,namespace:'host',available:true,dataLevel:'public',
+    writeAvailable:false,cloudExportAllowed:true,publicQueries:['SQLite'],allowedNotePaths:[]};
+  const read=await openReadOnlyVault({rootPath:folder,vaultId:binding.sourceId});
+  const fakeSource={requireCurrentPublicCitations:true,snapshot:()=>binding,acquire(expected,signal){
+    assert.equal(expected.sourceId,binding.sourceId);
+    assert.equal(expected.configRevision,binding.configRevision);
+    return {binding,read,signal,assertCurrent(){},release(){}};
+  }};
+  const factory=createTrustedKnowledgeTools(fakeSource);
+  const scope={deadline:new Date(Date.now()+30000).toISOString(),signal:new AbortController().signal};
+  const checkpoints=new Map([['application-deadline',scope.deadline]]);
+  let state='running';
+  factory.bindApplication({runtime:{getTask:()=>({state}),loadCheckpoint:(_task,key)=>checkpoints.get(key),
+    saveCheckpoint:(_task,key,value)=>checkpoints.set(key,value)}});
+  factory.bindTask('task');
+  const result=await read.search({...scope,query:'SQLite',limit:1});
+  assert.ok(result.hits.length);
+  const exported=factory.competitionToolExports[0];
+  const proposal={taskId:'task',proposalId:'p',phase:'final',signal:scope.signal,
+    arguments:{sourceId:'fixture',configRevision:1,query:'SQLite',limit:1}};
+  const projection=exported.project({...proposal,result});
+  assert.equal(exported.accepts({...proposal,projection}),true);
+  checkpoints.set('application-deadline',new Date(0).toISOString());
+  assert.equal(exported.accepts({...proposal,projection}),false);
+  state='succeeded';
+  assert.equal(exported.accepts({...proposal,projection}),true);
+  writeFileSync(note,'## PostgreSQL\nreplacement citation\n');
+  assert.equal(exported.accepts({...proposal,projection}),false);
+  assert.throws(()=>factory.assertSearchResultCurrent(binding,result,scope),{code:'SOURCE_CHANGED'});
 });
 
 test('write stays behind one-use Policy with the exact operation digest and redacts backup/Evidence identity', async () => {

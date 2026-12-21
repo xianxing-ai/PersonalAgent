@@ -260,7 +260,8 @@ export function createModelApiConfig({userData, safeStorage, createGateway, crea
         ||Object.keys(input).some(key=>!['expectedRevision','enabled','maxExecutorSteps','context','events'].includes(key))
         ||input.expectedRevision!==harness.revision||typeof input.enabled!=='boolean'||!input.context||typeof input.context!=='object'
         ||Array.isArray(input.context)||typeof input.context.enabled!=='boolean'
-        ||Object.keys(input.context).some(key=>!['enabled','modelId','configurationRef','maxOutputTokens','policy'].includes(key)))
+        ||Object.keys(input.context).some(key=>!['enabled','modelId','configurationRef','maxOutputTokens','policy','structuredEnabled',
+          'persistentCacheEnabled'].includes(key)))
         fail('开发者 Harness 配置已变化，请刷新后保存');
       const revision=randomUUID();
       if(input.context.policy!==undefined&&(!input.context.policy||typeof input.context.policy!=='object'||Array.isArray(input.context.policy)))

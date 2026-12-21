@@ -1,7 +1,7 @@
 import {ProtocolError, validateToolValue} from '@personal-agent/contracts';
 import {isDeepStrictEqual} from 'node:util';
 import type {RegisteredTool, ToolContext, ToolHost} from '@personal-agent/contracts';
-import type {KnowledgePort} from '@personal-agent/knowledge';
+import type {KnowledgePort,KnowledgeSearchResult} from '@personal-agent/knowledge';
 import type {ReadOnlyPageVaultPort} from '@personal-agent/knowledge/filesystem';
 import {createKnowledgeSearchTool} from '@personal-agent/knowledge/tool';
 import {createKnowledgeWriteTool} from '@personal-agent/knowledge/write';
@@ -18,9 +18,12 @@ export interface TrustedKnowledgeBinding {
   allowedNotePaths: readonly string[];
 }
 export interface TrustedKnowledgeSource {
+  /** A production host can require original file revision checks before any public export. */
+  requireCurrentPublicCitations?: true;
   snapshot(): TrustedKnowledgeBinding;
   acquire(expected: {sourceId: string; configRevision: number}, signal: AbortSignal): {
-    binding: TrustedKnowledgeBinding; read: KnowledgePort & Partial<Pick<ReadOnlyPageVaultPort, 'readPage'>>; write?: KnowledgeWritePort;
+    binding: TrustedKnowledgeBinding; read: KnowledgePort & Partial<Pick<ReadOnlyPageVaultPort, 'readPage'|'assertCitationCurrent'>>;
+    write?: KnowledgeWritePort;
     reconcileWrite?: KnowledgeWritePort['reconcile'];
     finalizeWrite?: KnowledgeWritePort['finalize'];
     signal: AbortSignal; assertCurrent(): void; release(): void;
@@ -37,6 +40,25 @@ export interface KnowledgeToolTaskBindings {
 export function createTrustedKnowledgeTools(source: TrustedKnowledgeSource, projectionPort?: KnowledgeWriteProjectionPort) {
   let application: KnowledgeToolTaskBindings | undefined;
   const key = 'knowledge-source-binding-v1';
+  function assertSearchResultCurrent(expected: {sourceId:string;configRevision:number}, result:unknown,
+    scope:Pick<ToolContext,'deadline'|'signal'>, requireCitation:boolean) {
+    validateToolValue(readTemplate.descriptor.outputSchema,result);
+    const lease=source.acquire(expected,scope.signal);
+    try {
+      lease.assertCurrent();
+      const {hits}=result as KnowledgeSearchResult;
+      if(hits.length&&requireCitation&&!lease.read.assertCitationCurrent)
+        throw new ProtocolError('UNSUPPORTED_CAPABILITY','Knowledge source cannot revalidate citations');
+      for(const hit of hits){
+        const checked:unknown=lease.read.assertCitationCurrent?.({source:hit.source,deadline:scope.deadline,signal:lease.signal});
+        if(checked!==undefined){
+          void Promise.resolve(checked).catch(()=>undefined);
+          throw new ProtocolError('INVALID_ARGUMENT','Knowledge citation guard must be synchronous');
+        }
+      }
+      lease.assertCurrent();
+    } finally {lease.release();}
+  }
   const token = (binding: TrustedKnowledgeBinding): string => `${binding.namespace}:${binding.sourceId}:${binding.configRevision}`;
   const projection = projectionPort ? createKnowledgeWriteProjection(projectionPort, () => application,
     (input, signal) => source.acquire(input, signal), () => token(source.snapshot())) : undefined;
@@ -108,13 +130,25 @@ export function createTrustedKnowledgeTools(source: TrustedKnowledgeSource, proj
   }));
   const exports = tools.map(tool => ({
     toolName: tool.descriptor.name, toolVersion: tool.descriptor.version,
-    exportPolicyVersion: tool===write?'knowledge-explicit-public-write-v2':'knowledge-explicit-public-query-v1',
-    accepts: ({taskId, arguments: args}: {taskId: string; proposalId: string; arguments: Record<string, unknown>}) => {
+    exportPolicyVersion: tool===write?'knowledge-explicit-public-write-v2':source.requireCurrentPublicCitations
+      ?'knowledge-explicit-public-query-v2':'knowledge-explicit-public-query-v1',
+    accepts: ({taskId,arguments:args,phase,projection,signal}:Parameters<import('./coordination.js').CompetitionToolExport['accepts']>[0]) => {
       const current = source.snapshot();
       if (!permitted(taskId) || args.sourceId !== current.sourceId || args.configRevision !== current.configRevision) return false;
       if (tool === write) return current.writeAvailable && typeof args.path === 'string' && current.allowedNotePaths.includes(args.path);
-      return typeof args.query === 'string' && current.publicQueries.includes(args.query)
-        && Number.isSafeInteger(args.limit) && Number(args.limit) >= 1 && Number(args.limit) <= 5;
+      if(typeof args.query!=='string'||!current.publicQueries.includes(args.query)
+        ||!Number.isSafeInteger(args.limit)||Number(args.limit)<1||Number(args.limit)>5)return false;
+      if(phase==='final'&&source.requireCurrentPublicCitations){
+        const runtime=application?.runtime;
+        // Prior successful answers use this hook for synchronous citation readback.
+        // The live continuation guard independently enforces the original task deadline.
+        const deadline=runtime?.getTask?.(taskId).state==='succeeded'
+          ?new Date(Date.now()+2000).toISOString():runtime?.loadCheckpoint(taskId,'application-deadline');
+        if(!signal||typeof deadline!=='string'||signal.aborted||!(Date.parse(deadline)>Date.now()))return false;
+        try{assertSearchResultCurrent(current,projection,{deadline,signal},true);}
+        catch{return false;}
+      }
+      return true;
     },
     project: ({taskId, result, signal}: {taskId: string; proposalId: string; result: unknown; signal: AbortSignal}) => {
       if (signal.aborted || !permitted(taskId)) throw new ProtocolError('SCOPE_DENIED', 'Knowledge cloud export revoked');
@@ -156,6 +190,8 @@ export function createTrustedKnowledgeTools(source: TrustedKnowledgeSource, proj
     }
   }));
   return {tools, competitionToolAvailability: availability, competitionToolExports: exports,
+    assertSearchResultCurrent:(expected:{sourceId:string;configRevision:number},result:unknown,
+      scope:Pick<ToolContext,'deadline'|'signal'>)=>assertSearchResultCurrent(expected,result,scope,false),
     /** Trusted startup/admin recovery. Unknown writes require the original reconciliation adapter first. */
     recoverProjection: (taskId: string, context: Pick<ToolContext, 'signal' | 'deadline'>) =>
       projection?.recover(taskId, context) ?? Promise.resolve({pending: 0, unknown: 0}),

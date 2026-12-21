@@ -25,6 +25,9 @@ import {createComputerControlLaya} from './computer-control-laya.js';
 import {createOpenCliBrowserHost} from './opencli-browser-host.js';
 import {projectSubagentResult} from './subagent-result-projection.js';
 import {createConversationHistoryTool} from './conversation-history-tool.js';
+import {openDesktopContextMemory} from './context-memory-store.js';
+import {createConversationMemoryIndex} from './conversation-memory-index.js';
+import {createDesktopContextMemoryHost} from './context-memory-host.js';
 import {createConnectorConversationTools} from './connector-conversation-tools.js';
 import {createGitHubConfig} from './github-config.js';
 import {createGitHubConversationTools} from './github-conversation-tools.js';
@@ -519,6 +522,7 @@ let knowledgeWatchHost;
 let admitNativeFeedInterest;
 let modelApiHost;
 let harnessContextHost;
+let conversationMemoryIndex;
 let harnessContextFailure='';
 let harnessModelSummarizer;
 let runtimeBuildIdentityReader;
@@ -2450,6 +2454,10 @@ function refreshHarnessContextHost(createModelSummarizer=harnessModelSummarizer)
   try {
     harnessContextHost=createDesktopHarnessContextHost({readConfiguration:()=>modelApiHost?.readHarnessConfiguration().context??{enabled:false},
       modelApi:modelApiHost,getApplication:()=>runtimeApplication,resolveConversation:taskId=>conversationToolAccess.resolveConversation(taskId),
+      openMemory:assertCurrent=>openDesktopContextMemory({userData:app.getPath('userData'),namespace:desktopHost.userNamespace,
+        readSourceVersion:(owner,messages)=>conversations.summarySourceVersion(owner,messages),
+        safeStorage,assertCurrent,resolveOwner:scope=>
+          runtimeApplication.readDelegatedUserTaskParent?.(scope.taskId)?.conversationId??scope.conversationId}),
       readSnapshot:(scope,maxMessages)=>readDesktopConversationContext(scope,maxMessages),confirmExport:confirmDeveloperExport,createModelSummarizer});
   }catch{harnessContextFailure='上下文摘要设置、原模型版本或发送门禁不可用；未启用摘要模型';}
 }
@@ -2889,6 +2897,7 @@ function ensureRiskAutonomyHost() {
 }
 
 async function initializeRuntime() {
+  conversationMemoryIndex=undefined;
   const runtimeModule = await import('@personal-agent/runtime/application');
   const runtimeRoot=await import('@personal-agent/runtime');
   runtimeBuildIdentityReader=runtimeRoot.readRuntimeBuildIdentity;
@@ -3899,6 +3908,15 @@ async function initializeRuntime() {
           return {text:typeof result?.response?.text==='string'?result.response.text:''};
         },
       });
+      const memoryProfile=process.env.PERSONAL_AGENT_CONTEXT_MEMORY_PROFILE;
+      let contextMemory;
+      if(memoryProfile&&!syntheticMvp) {
+        try {
+          contextMemory=createDesktopContextMemoryHost({configuration:JSON.parse(memoryProfile),runtimeModule,
+            readDeployment:()=>agentArtsConfig.snapshot().deploymentVersion,readApplication:()=>runtimeApplication,
+            readFactHost:()=>proactiveHost,readLearningHost:()=>memoryLearningHost});
+        }catch(error){console.warn('AgentArts context memory configuration rejected',error instanceof SyntaxError?'invalid JSON':'invalid budget');}
+      }
       runtimeApplication = runtimeModule.createAgentArtsRuntimeApplication({
         path: dbPath,
         riskAutonomy: ensureRiskAutonomyHost().gate,
@@ -3951,6 +3969,7 @@ async function initializeRuntime() {
           return typeof text === 'string' && text.trim() ? text : undefined;
         },
         coordinationInput:{
+          ...(contextMemory?{contextMemory}:{}),
           get contextCompaction(){return harnessContextHost?.runtimeHooks;},
           readRequestContext:readDesktopRequestContext,
           prepareCoordinationGoal:async scope=>{
@@ -4074,7 +4093,10 @@ async function initializeRuntime() {
         },
         tools: conversationTools,
         beforeToolAuthorize: input => contentFence?.beforeAuthorize(input),
-        onTaskTerminal: taskId => contentFence?.clearTask(taskId),
+        onTaskTerminal: taskId => {
+          contentFence?.clearTask(taskId);
+          conversationMemoryIndex?.markDirty(conversations?.turns.get(taskId)?.conversationId);
+        },
         competitionToolDiscovery:true,
         hostOnlyTools:[AUTHORIZATION_INTENT_TOOL,...(f23DecisionConfiguration?[F23_INITIALIZE_TOOL]:[]),...(f23Workflow?.hostOnlyTools??[])],
         requestToolAuthorization:async scope=>{
@@ -5971,11 +5993,39 @@ async function action(event, name, payload) {
       arguments:{sourceId:binding.sourceId,configRevision:binding.configRevision,query,limit:Math.min(20,Math.max(1,Number(payload.limit)||5))}});
     while(Date.now()<Date.parse(deadline)) {
       const readback=runtimeApplication.readHostToolTask(task.taskId);
-      if(readback.task.state==='succeeded' && readback.confirmed) return readback.confirmed.result;
+      if(readback.task.state==='succeeded' && readback.confirmed) {
+        knowledgeTools.assertSearchResultCurrent(binding,readback.confirmed.result,{deadline,signal:new AbortController().signal});
+        return readback.confirmed.result;
+      }
       if(['failed','cancelled','waiting_approval','waiting_reconciliation'].includes(readback.task.state)) throw Error('知识读取尚未确认，请查看原任务状态');
       await new Promise(resolve=>setTimeout(resolve,10));
     }
     throw Error('知识读取超时，请核对原任务结果');
+  }
+  if (name === 'memory.history.search') {
+    if(sender!==admin || !competitionMode || !runtimeApplication?.readConversationContext || !conversations)
+      throw Error('会话历史检索仅在比赛设置中可用');
+    const query=typeof payload?.query==='string'?payload.query.trim():'';
+    if(!query || query.length>256 || Object.keys(payload).length!==1)throw Error('请输入 1 至 256 个字符的检索词');
+    const application=runtimeApplication,history=conversations;
+    conversationMemoryIndex??=createConversationMemoryIndex({
+      listConversations:()=>[...history.sessions.values()],
+      readMessages:(conversationId,scope)=>{
+        const messages=history.messagesFor(undefined,conversationId).map(({id,role,text,createdAt})=>
+          ({id,role,content:text,createdAt}));
+        return application.readConversationContext({...scope,conversationId,historyMessages:messages}).flatMap(message=>{
+          if(!message.taskId)return [message];
+          const turn=history.turns.get(message.taskId);
+          return turn?.conversationId===conversationId?[{...message,createdAt:turn.createdAt}]:[];
+        });
+      }
+    });
+    const recalled=conversationMemoryIndex,signal=AbortSignal.timeout(30000);
+    const hits=await recalled.search(query,{signal,deadline:new Date(Date.now()+30000).toISOString()});
+    if(recalled!==conversationMemoryIndex||application!==runtimeApplication||sender!==admin||sender.isDestroyed()
+      ||event.senderFrame!==sender.webContents.mainFrame)
+      throw Error('原历史检索范围已变化');
+    return {hits};
   }
   if (name === 'knowledge.status') return snapshot(sender === workspace ? 'workspace' : sender === admin ? undefined : 'panel').knowledge;
   if(name.startsWith('proactive.workflow.cloud.')){
@@ -7181,7 +7231,9 @@ app.whenReady().then(async () => {
     if (sisPlaybackHost?.receive(event, message)) publish();
   });
   try {
-    conversations = new Conversations(dataPaths.conversations,{sharedMain:true});
+    conversations = new Conversations(dataPaths.conversations,{sharedMain:true,
+      beforeMessageEdit:conversationId=>harnessContextHost?.invalidateCache?.(conversationId,'edited'),
+      onMessageChange:conversationId=>conversationMemoryIndex?.markDirty(conversationId)});
     // The cloud startup gate must not defer explicit local service management.
     // Constructing this owned host does not load weights or start a process.
     await initializeLocalLaya();

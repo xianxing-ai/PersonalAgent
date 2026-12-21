@@ -1,5 +1,27 @@
 # 当前接口目录与冻结登记
 
+## 2026-11-26 Context V2 Desktop 来源接线（provisional）
+
+Competition 设置页通过受信主窗口操作 `memory.history.search` 检索本机跨会话历史。
+索引从原 Desktop 与 Runtime 历史重建，按变更刷新，命中返回前重新核验原文。
+对话正文以私人数据在内存处理。现有 `knowledge.search` 继续沿原授权链路读取，
+文件系统 Wiki 引用在本地读回和云端最终发送前重新核验。公开查询导出策略升至 v2，
+原 v1 回执停止云续发，原任务及本地执行记录可读。无需迁移原会话数据库。
+
+## Context V2 本地词法检索（provisional）
+
+`ConversationEpisodeIndex` 支持增量 BM25 以及按会话、任务和时间筛选。
+Runtime 提供会话和 Knowledge 引用适配器，限定本地主助手并在使用前复核原始引用。
+Desktop 的本机消费入口见上节，合成检索结果不扩大既有出机许可。
+
+## 2026-11-25 Context V2 记忆解析与发送校验（provisional）
+
+Competition Runtime 可注入 `RuntimeContextMemoryPort`。业务候选只作为不可信数据组装，
+最终出机沿原守卫重新核对来源版本、解析端口和整份可见请求预算，检查点只记录摘要。
+Desktop 提供独立、默认关闭的结构化摘要和加密缓存设置。显式部署预算下可读取用户确认
+的当前公开事实。AgentArts 内部模型 token、Wiki 直接引用和原始跨会话索引的生产验收
+仍待完成。
+
 ## 2026-11-25 Context V2 结构化压缩（provisional）
 
 Runtime 沿现有压缩入口增加可选的 `structured-v2` 和受信缓存端口。两个模型阶段均需

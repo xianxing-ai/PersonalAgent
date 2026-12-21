@@ -24,6 +24,8 @@ export function planContext(input: {
   readonly profile: ModelContextProfile;
   /** Measures the complete request with the given context and all fixed fields. */
   readonly measure: (context: string) => ContextMeasurement;
+  /** Independent limits such as transport characters and bytes. */
+  readonly fitsTransport?: (context: string) => boolean;
 }): ContextPlan {
   if (!Number.isFinite(input.now)) throw new TypeError('Invalid context planning time');
   const omitted: ContextPlan['omitted'][number][] = [];
@@ -74,6 +76,9 @@ export function planContext(input: {
   if (selected.length !== required.size) throw new RangeError('Required context is unavailable');
 
   let context = assembleContext(selected);
+  if (input.fitsTransport && !input.fitsTransport(context)) {
+    throw new RangeError('Fixed request exceeds transport limits');
+  }
   const budgetPlan = contextBudgetManager.plan(input.profile, input.measure(context));
   const contentKey = (candidate: ContextCandidate) => JSON.stringify([candidate.kind, candidate.content]);
   const selectedContent = new Set(selected.map(contentKey));
@@ -85,7 +90,8 @@ export function planContext(input: {
       continue;
     }
     const nextContext = assembleContext([...selected, candidate]);
-    if (!contextBudgetManager.fits(budgetPlan, input.measure(nextContext))) {
+    if ((input.fitsTransport && !input.fitsTransport(nextContext))
+      || !contextBudgetManager.fits(budgetPlan, input.measure(nextContext))) {
       omitted.push({id: candidate.id, reason: 'budget'});
       continue;
     }
