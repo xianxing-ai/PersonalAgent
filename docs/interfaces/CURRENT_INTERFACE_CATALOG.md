@@ -1,5 +1,12 @@
 # 当前接口目录与冻结登记
 
+## 2026-11-25 Context V2 会话记忆存储（provisional）
+
+`@personal-agent/conversation-memory` 复用共享 SQLite 迁移，在独立派生数据库保存加密的
+摘要、会话片段和来源引用。读写端口分开，来源世代校验覆盖异步加解密，失效后可清理派生记录。
+现有会话和任务数据库无需迁移，生产装配由后续工作包交付。见
+[Context V2-02](../../packages/conversation-memory/README.md)。
+
 ## 2026-11-25 Context V2 领域与预算（provisional）
 
 `@personal-agent/context` 提供候选来源引用、固定输入与输出预留预算、必选项保护、
