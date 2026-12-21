@@ -19,7 +19,7 @@ import {mountBriefingPanel} from '../features/admin/daily-briefing.js';
 import {mountWorkspace} from '../features/workspace/view.js';
 import {applyPreferences,orbVariantPreference,orbStateOverride} from '../ui/preferences.js';
 import {mountConversationRail} from '../features/conversation/rail.js';
-import {resultText,mainChatReplies} from '../features/conversation/result-text.js';
+import {resultText,mainChatReplies,browserExcerptReply} from '../features/conversation/result-text.js';
 import {DISPATCH_ACK, createDelegatedDeliveryTracker, delegatedDeliveryHtml, rememberActivity, replaceTraceBlock, syncTraceDisclosures, traceBlockHtml} from '../features/conversation/answer-block.js';
 import {createGoalControl} from '../features/conversation/goal-view.js';
 import {mountDesktopShell} from '../ui/desktop-shell.js';
@@ -108,11 +108,25 @@ if(mode==='orb') {
     catch(error){if(!operationClosed&&generation===operationGeneration&&sequence>=feedbackOwner){feedbackOwner=sequence;operationError=error.message||String(error);syncOperationFeedback();}}
   };
   window.addEventListener('unload',()=>{operationClosed=true;},{once:true});
+  let orbMoveInFlight=false,orbMoveQueued=false,orbMoveFrame=0;
+  const stopOrbMove=()=>{orbMoveQueued=false;if(orbMoveFrame){if(typeof cancelAnimationFrame==='function')cancelAnimationFrame(orbMoveFrame);orbMoveFrame=0;}};
+  const flushOrbMove=()=>{
+    if(!drag||orbMoveInFlight||!bridge?.invoke)return;
+    orbMoveInFlight=true;orbMoveQueued=false;
+    void bridge.invoke('orb.dragMove').catch(()=>{}).finally(()=>{
+      orbMoveInFlight=false;
+      if(drag&&orbMoveQueued&&!orbMoveFrame){
+        orbMoveFrame=typeof requestAnimationFrame==='function'?requestAnimationFrame(()=>{orbMoveFrame=0;flushOrbMove();}):0;
+        if(!orbMoveFrame)flushOrbMove();
+      }
+    });
+  };
+  window.addEventListener('unload',stopOrbMove,{once:true});
   button.addEventListener('pointerdown',e=>{if(e.button!==0)return;start={x:e.screenX,y:e.screenY,offset:{x:e.clientX,y:e.clientY}};button.setPointerCapture(e.pointerId);});
-  button.addEventListener('pointermove',e=>{if(!docked&&start&&!drag&&Math.hypot(e.screenX-start.x,e.screenY-start.y)>4){drag=true;orbOperation('orb.dragStart',start.offset);}});
-  function finish(){if(drag)orbOperation('orb.dragEnd');else if(start)orbOperation('orb.open');start=null;drag=false;}
-  button.addEventListener('pointerup',finish);button.addEventListener('pointercancel',()=>{if(drag)orbOperation('orb.dragEnd');start=null;drag=false;});
-  button.addEventListener('lostpointercapture',()=>{if(drag)orbOperation('orb.dragEnd');start=null;drag=false;});
+  button.addEventListener('pointermove',e=>{if(!docked&&start&&!drag&&Math.hypot(e.screenX-start.x,e.screenY-start.y)>4){drag=true;orbOperation('orb.dragStart',start.offset);}if(drag){if(!orbMoveInFlight&&!orbMoveFrame)flushOrbMove();else orbMoveQueued=true;}});
+  function finish(){stopOrbMove();if(drag)orbOperation('orb.dragEnd');else if(start)orbOperation('orb.open');start=null;drag=false;}
+  button.addEventListener('pointerup',finish);button.addEventListener('pointercancel',()=>{stopOrbMove();if(drag)orbOperation('orb.dragEnd');start=null;drag=false;});
+  button.addEventListener('lostpointercapture',()=>{stopOrbMove();if(drag)orbOperation('orb.dragEnd');start=null;drag=false;});
   button.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();orbOperation('orb.open');}});
   button.addEventListener('click',e=>{if(e.detail===0)orbOperation('orb.open');});
   render=data=>{
@@ -204,10 +218,13 @@ else {
     if(event.kind==='reasoning_summary')event={...event,kind:'reasoning'};
     const task=current?.tasks.find(item=>item.taskId===event.taskId);
     if(!task||task.bodyWithheld||task.outputTruncated||truncatedTaskIds.has(task.taskId))return;
+    const hadAnswer=Boolean(panelLiveTurns.get(event.taskId)?.answer);
     const live=rememberActivity(panelLiveTurns,event);
     if(panelLiveTurns.size>40)panelLiveTurns.delete(panelLiveTurns.keys().next().value);
-    const traceSlot=tasksNode.querySelector(`[data-trace-for="${CSS.escape(task.taskId)}"]`);
-    if(traceSlot)replaceTraceBlock(traceSlot,task,live,current?.subagentTasks?.filter(c=>c.parentTaskId===task.taskId)??[],escape);
+    if(event.kind!=='answer_delta'||!hadAnswer){
+      const traceSlot=tasksNode.querySelector(`[data-trace-for="${CSS.escape(task.taskId)}"]`);
+      if(traceSlot)replaceTraceBlock(traceSlot,task,live,current?.subagentTasks?.filter(c=>c.parentTaskId===task.taskId)??[],escape);
+    }
     if(event.kind==='answer_delta'&&typeof event.text==='string'&&!isTerminal(task)){
       const slot=tasksNode.querySelector(`[data-chat-answer="${CSS.escape(task.taskId)}"]`);
       if(!slot)return;
@@ -254,7 +271,8 @@ else {
     if(button.dataset.sendNow){void submitMessage(item.text,{queued:item,steer:true});return;}
     messageQueue.remove(item.id);input.value=(input.value?input.value+'\n':'')+item.text;input.dispatchEvent(new Event('input',{bubbles:true}));renderQueue();input.focus();
   };
-  const updateProgress=mountTaskProgress(thread.parentElement,thread,taskId=>invoke('computer.control.confirm',{taskId}));
+  const updateProgress=mountTaskProgress(thread.parentElement,thread,taskId=>invoke('computer.control.confirm',{taskId}),
+    payload=>invoke('computer.control.reconfirm',payload));
   const quickStart=root.querySelector('#quick-start');
   const starterDraft=createStarterDraft(input);
   const quickStartItems=[['整理今日计划','列出今天的日程、待办和昨天未完成的事项，整理成一份今日计划。'],['写本周周报','根据最近完成的任务，起草一份本周周报草稿。'],['查看天气提醒','查询明天天气，并给出出行与穿着提醒。'],['起草邮件回复','根据最近收到的邮件，起草一份回复草稿。']];
@@ -610,7 +628,7 @@ else {
     if(!data.live?.active&&data.tasks.at(-1)?.outputTruncated&&(!task||isTerminal(task)))root.querySelector('#state').textContent='已截断';
     liveControls.render({...data.live,conversationTitle:data.conversationState?.sessions.find(s=>s.id===data.live?.conversationId)?.title});
     renderWake(data);
-    updateProgress(data.computerControl?.waitingConfirmation?data.tasks.filter(task=>!task.outputTruncated):[],data.computerControl,
+    updateProgress((data.computerControl?.waitingConfirmation||data.computerControl?.missedConfirmation)?data.tasks.filter(task=>!task.outputTruncated):[],data.computerControl,
       {questions:data.authorizationQuestions,workflowQuestions:data.workflowQuestions,conversationId:data.conversationState?.activeId});
     if(!data.live?.active&&!task&&data.wake?.phase==='listening')root.querySelector('#state').textContent='唤醒聆听中';
     const notifs=Array.isArray(data.notifications)?data.notifications:[];
@@ -663,6 +681,8 @@ else {
       const children=childrenByParent.get(task.taskId)??[];
       const live=panelLiveTurns.get(task.taskId);
       const traceHtml=traceBlockHtml(task,live,children,escape);
+      const excerpt=browserExcerptReply(task,children);
+      if(excerpt)return `${traceHtml}<div class="assistant-message">${escape(excerpt)}</div><div class="response-actions"><button type="button" data-ui-action="copy" title="复制网页摘录" aria-label="复制网页摘录">${responseIcons.copy}</button></div>`;
       const replies=mainChatReplies(task,children,streamedAnswers.get(task.taskId));
       if(!terminal&&!task.bodyWithheld){
         const liveText=replies.join('\n\n')||streamedAnswers.get(task.taskId)||'';
@@ -689,6 +709,7 @@ else {
         const terminal=isTerminal(t)||t.outputTruncated||t.conflictOnly;
         return `<article class="task turn" data-turn="${escape(t.taskId)}">${!t.conflictOnly&&t.userMessage?`<div class="user-message">${escape(t.userMessage)}</div>`:''}
           <div class="assistant-turn">${renderTaskAnswer(t,terminal)}</div>${t.outputTruncated?`<p class="output-truncated">回答已截断 · 执行状态以任务记录为准</p>${!isTerminal(t)&&t.state!=='waiting_reconciliation'?`<button type="button" class="turn-action" data-action="task.cancel" data-id="${escape(t.taskId)}">重试停止</button>`:''}`:''}
+          ${t.state==='waiting_reconciliation'&&t.reconciliationStatus?.blockedReason?`<p class="notice">${escape(t.reconciliationStatus.blockedReason)}</p>`:''}
           ${t.state==='waiting_reconciliation'&&!t.conflictOnly&&t.reconciliationStatus?.actionLabel?`<button type="button" class="turn-action" data-action="task.reconcile.finish" data-id="${escape(t.taskId)}">${escape(t.reconciliationStatus.actionLabel)}</button>`:''}
           ${conflictDecisionMarkup(t,escape)}${!terminal&&t.state!=='waiting_reconciliation'&&data.fake?`<div class="turn-actions"><button class="turn-action" data-action="test.advance" data-id="${escape(t.taskId)}">推进联调</button></div>`:''}</article>`;
       }).join('')+delegatedDeliveryHtml(deliveries,escape,'panel');
@@ -727,9 +748,9 @@ if(bridge&&authorizationThread) {
   render=(data,...options)=>{
     previousRender(data,...options);
     // Missing conversation identity must not widen the view to another conversation's questions.
-    const conversationId=data.conversationState?.activeId;
+    const conversationId=mode==='workspace'&&data.assistantAuthorization?undefined:data.conversationState?.activeId;
     questions.update(conversationId?data.authorizationQuestions:[],{conversationId});
-    workflowQuestions.update(data.workflowQuestions,{conversationId});
+    workflowQuestions.update(conversationId?data.workflowQuestions:[],{conversationId});
     const focus=data.approvalFocus,focusKey=focus?.focusId??(focus?.taskId?`${focus.taskId}:${focus.approvalId??''}`:undefined);
     if(focus?.taskId&&focusKey!==focusedQuestionApproval&&focusApprovalCard(questionRoot,focus.taskId,focus.approvalId)){
       focusedQuestionApproval=focusKey;
@@ -759,7 +780,7 @@ if(bridge&&['subagent','subagent-list'].includes(mode)){
 }
 else if(bridge){
   let receivedUpdate=false,closed=false,recoveringSnapshot=false;
-  const renderBudget=mountRenderBudget(budget=>{orb?.setResourceBudget(budget);render?.setResourceBudget?.(budget);});
+  const renderBudget=mountRenderBudget(budget=>{orb?.setResourceBudget(budget);render?.setResourceBudget?.(budget);},{ambient:mode==='orb'});
   const receiver=createSnapshotReceiver({render:data=>{
     activeDesktopConversationId=data.conversationState?.activeId;renderBudget.update(data.resourceBudget);render(data);clearSnapshotFailure();
   },ack:token=>bridge.ackSnapshot?.(token),resync:()=>{void invoke('snapshot.resync').catch(reportSnapshotFailure);}});

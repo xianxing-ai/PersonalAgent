@@ -16,7 +16,7 @@ test('actual Main requests fresh F04 recovery export consent and retains ordinar
       signal:new AbortController().signal,proposal:{toolName:'knowledge.apply_note_patch',arguments:{},proposalId:'original'}};
     const binding={available:true,sourceId:'public-source',configRevision:4,dataLevel:'public',cloudExportAllowed:true};
     const context={createHash,remoteMcpCompetition:{prepare:async()=>{}},runtimeApplication:{},prepareConfiguredWorkflowDecisionQuestion:()=>false,
-      computerControlConfig:undefined,windowsControlHost:undefined,computerVisionHost:undefined,todoHost:undefined,feedsHost:undefined,
+      computerControlConfig:undefined,windowsControlHost:undefined,computerVisionHost:undefined,browserControlHost:undefined,todoHost:undefined,feedsHost:undefined,
       developerDeployment:undefined,connectorConversationTools:undefined,authorizationQuestionHost:undefined,codingWorkspace:undefined,goalCloudHost:undefined,
       knowledgeSourceConfig:{snapshot:()=>binding},authorizationQuestionPort:{prepareExport:()=>calls.push('original-preflight'),currentRequirement:()=>calls.push('original-requirement')},
       f04RecoveryExport:{prepare:async value=>{assert.equal(value.signal,scope.signal);assert.equal(value.proposal,scope.proposal);calls.push('fresh-recovery');
