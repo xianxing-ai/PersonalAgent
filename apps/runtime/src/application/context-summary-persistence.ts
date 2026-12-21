@@ -26,9 +26,10 @@ export function createContextSummaryPersistence(options: {
         throw new ProtocolError('REVISION_CONFLICT','Persistent conversation summary source changed');
       return segments;
     },
-    async save(scope,identity,segments) {
+    async save(scope,identity,segments,assertOriginalSource) {
       const source=current(scope,identity);
       await options.store.writer.saveDerivedSummary(source,identity.key,segments,now(),()=>{
+        assertOriginalSource();
         if(current(scope,identity).generation!==source.generation)
           throw new ProtocolError('REVISION_CONFLICT','Persistent conversation summary source changed');
       });

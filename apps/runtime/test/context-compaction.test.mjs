@@ -129,10 +129,11 @@ test('structured compaction restores verified segments after store restart witho
     }],request.segment.messages));
   }});
   Object.assign(f.policy,{maxSummaryCharacters:1200,maxCharacters:10000,triggerCharacters:8000,targetCharacters:4000});
-  const persistence=()=>createContextSummaryPersistence({store,readSource:(_scope,identity)=>{
-    if(!source)source=store.writer.bindSource({...identity,expectedGeneration:0,indexedAtMs:1});
+  let sourceVersion='original';
+  const persistence=()=>({...createContextSummaryPersistence({store,readSource:(_scope,identity)=>{
+    if(!source)source=store.writer.bindSource({...identity,expectedGeneration:store.reader.readSourceState(identity.conversationId).generation,indexedAtMs:1});
     return source;
-  }});
+  }}),sourceVersion:()=>sourceVersion});
   const initial=await compactConversationContext({...f.options,persistence:persistence()});
   assert.equal(initial.state,'compacted');
   assert.equal(initial.receipt.summaryFormat,'structured-v2');
@@ -574,4 +575,14 @@ test('Synthetic native persistent subagent conversation consumes more than twent
   assert.equal(goal.conversationContext.treatment,'untrusted_data');
   assert.deepEqual(app.readSubagentTasks(parent.taskId).map(task=>task.taskId),[child.taskId]);
   assert.equal(sent.filter(request=>request.taskId===parent.taskId).length,0);
+});
+
+test('durable summary I/O is disabled without an authoritative original source version reader',async()=>{
+  const f=fixture({summaryFormat:'structured-v2',force:true});
+  const persistence={read:()=>assert.fail('unversioned read'),save:()=>assert.fail('unversioned save'),
+    assertCurrent:()=>assert.fail('unversioned guard')};
+  await assert.rejects(compactConversationContext({...f.options,persistence}),{
+    code:'INVALID_ARGUMENT',message:'Persistent summaries require a trusted original source version reader'
+  });
+  assert.equal(f.calls(),0);
 });
