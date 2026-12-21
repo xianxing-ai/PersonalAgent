@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Client} from '@personal-agent/client';
 import {createRuntimeApplication} from '../dist/application.js';
-import {capabilityContext} from '../dist/application/capability-context.js';
+import {capabilityContext,classifyDirectComputerOrVpsRequest,computerOrVpsWorkerGoal,isDirectComputerOrVpsRequest} from '../dist/application/capability-context.js';
+import {browserIntent} from '../dist/application/browser-worker.js';
 
 test('capability diagnostics preserve unknown/read-failure states, bounds and safe error codes',()=>{
   const registered=Array.from({length:40},(_,i)=>({name:'fixture.tool'+i,version:'1.0.0'}));
@@ -170,4 +171,35 @@ for(const withEnvironment of [undefined,false,true])test(`actual readiness prese
     assert.doesNotMatch(JSON.stringify(app.runtime.loadCheckpoint(task.taskId,'competition-context:v1')??null),/capabilityStatus/);
     assert.doesNotMatch(requests[0].goal,/fixture.hidden/);
   }finally{app.close();}
+});
+
+test('direct computer, VPS and signup/form browser commands route directly to worker delegation while excluding questions and prohibitions',()=>{
+  assert.equal(isDirectComputerOrVpsRequest('帮我操控本机电脑打开浏览器'),true);
+  assert.equal(classifyDirectComputerOrVpsRequest('打开系统计算器并截图'), 'desktop');
+  assert.equal(classifyDirectComputerOrVpsRequest('帮我在屏幕上圈出设置按钮'), 'desktop');
+  assert.equal(classifyDirectComputerOrVpsRequest('用 DeskDive 标注屏幕'), 'desktop');
+  assert.equal(isDirectComputerOrVpsRequest('连接 VPS 查看云桌面状态'),true);
+  assert.equal(classifyDirectComputerOrVpsRequest('连接 VPS 查看云桌面状态'),'vps');
+  assert.equal(isDirectComputerOrVpsRequest('如何操控本机电脑？'),false);
+  assert.equal(isDirectComputerOrVpsRequest('不要操作本机桌面'),false);
+
+  const app=createRuntimeApplication({path:':memory:',profile:'huawei_ict_agentarts'});
+  try {
+    assert.deepEqual(browserIntent(app.runtime,'user-chat','帮我在这个网站注册一个账号'),{});
+    assert.deepEqual(browserIntent(app.runtime,'user-chat','帮我填写网页表单并点击提交按钮'),{});
+    assert.equal(browserIntent(app.runtime,'user-chat','怎么用浏览器注册账号？'),undefined);
+    assert.equal(browserIntent(app.runtime,'user-chat','不要注册账号'),undefined);
+
+    const desktopChild=app.runtime.submitTask({goal:'帮我打开系统计算器',conversationId:'desktop-subtask:p1',idempotencyKey:'d-child'});
+    const desktopGoal=computerOrVpsWorkerGoal(app.runtime,desktopChild.taskId,desktopChild.goal);
+    assert.match(desktopGoal,/【系统操作指引】.*computer\.desktop\.launch_app/);
+    assert.match(desktopGoal,/computer\.skydive\.observe/);
+    assert.equal(computerOrVpsWorkerGoal(app.runtime,desktopChild.taskId,desktopGoal),desktopGoal);
+
+    const vpsChild=app.runtime.submitTask({goal:'检查 VPS 云桌面状态',conversationId:'desktop-subtask:p2',idempotencyKey:'v-child'});
+    assert.match(computerOrVpsWorkerGoal(app.runtime,vpsChild.taskId,vpsChild.goal),/【系统操作指引】.*runner\.vps\.status/);
+
+    const normalTask=app.runtime.submitTask({goal:'帮我打开系统计算器',conversationId:'user-chat',idempotencyKey:'u-normal'});
+    assert.equal(computerOrVpsWorkerGoal(app.runtime,normalTask.taskId,normalTask.goal),normalTask.goal);
+  } finally {app.close();}
 });

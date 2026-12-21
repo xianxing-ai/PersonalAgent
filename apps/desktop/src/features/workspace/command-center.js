@@ -144,7 +144,7 @@ export function mountCommandCenter(root,{sessionRoot,assistantRoster,switchConve
     finally{submit.disabled=false;}
   };
   const board=root.querySelector('.connector-board');board.setAttribute('aria-label','主页连接器卡片');
-  mountContextSidebar(side,hero,board,invoke);
+  const contextSidebar = mountContextSidebar(side,hero,board,invoke);
   mountHeroStarfield(hero);
   const allCapabilities=document.createElement('button');allCapabilities.type='button';allCapabilities.className='cc-capabilities';allCapabilities.textContent='全部能力';allCapabilities.title='查看 Runtime 当前公布的工具和连接状态';allCapabilities.onclick=()=>invoke('admin.open',{page:'capabilities'}).catch(report);board.querySelector('header').append(allCapabilities);
   function setRailOpen(open) {
@@ -371,6 +371,7 @@ export function mountCommandCenter(root,{sessionRoot,assistantRoster,switchConve
   const onKey=event=>{if(event.key!=='Escape')return;if(!history.hidden){dismissHistory();}else if(shell.classList.contains('cc-sidebar-open')){closeSidebar();railToggle.focus();}else if(side.classList.contains('cc-mobile-open')){setCardsOpen(false);cardToggle.focus();}};document.addEventListener('keydown',onKey);window.addEventListener('unload',()=>document.removeEventListener('keydown',onKey),{once:true});
   return {openChild,main(){showHome();inline.main();closeSidebar();},update(data){
     lastData=data;paintInternalChat(data);
+    contextSidebar?.updateComputerControl(data.computerControl);
     recent.update(data.conversationState?.recentSessions);
     if(mainConversationId!==data.conversationState?.activeId){
       starterDraft.reset();

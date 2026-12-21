@@ -169,6 +169,8 @@ import {createF13WorkflowWorkerPorts} from './f13-workflow-worker-ports.js';
 import {createF14WorkflowWorkerPorts} from './f14-workflow-worker-ports.js';
 import {createSystemObservationConversation} from './system-observation-conversation.js';
 import {createDesktopWindowsControlHost} from './windows-control-host.js';
+import {createDesktopDeskDiveHost} from './deskdive-host.js';
+import {locateDeskDiveExecutable,prepareDeskDiveComponent} from './deskdive-component.js';
 import {createComputerControlLease} from './computer-control-lease.js';
 import {createWindowsDesktopControlHost,createWindowsNativeDesktopControlHost} from '@personal-agent/windows-client';
 import {createComputerControlConfig} from './computer-control-config.js';
@@ -546,7 +548,7 @@ let f15ReviewHost,f15ReviewOrigin,f15ReviewViewer,f15ReviewInstalled=false,f15Re
 let developerDeployment;
 let developerSettings;
 let developerDeploymentFailure='';
-let toolPresenceHost,windowsControlHost,windowsControlClosing,computerControlLaya;
+let toolPresenceHost,windowsControlHost,windowsControlClosing,computerControlLaya,deskDiveHost,deskDiveClosing,deskDiveClosed=false;
 let computerControlLease;
 let computerControlConfig,browserControlHost,openCliBrowserHost,computerPreparing,browserControlClosing,computerVisionConfig,computerVisionHost;
 // Capture only a real human browser request in its own conversation. Model,
@@ -1239,14 +1241,14 @@ function computerControlSnapshot(surface){
   const recoveryOwned=!surface||recoveryTaskId&&conversationToolAccess?.resolveConversation(recoveryTaskId)===conversations?.activeConversationId(surface);
   const missedOwned=!surface||missedConfirmation?.taskId&&conversationToolAccess?.resolveConversation(missedConfirmation.taskId)===conversations?.activeConversationId(surface);
   const input=computerControlLease?.snapshot()??{state:'unavailable',busy:false,writeBlocked:true};
-  if(current.state==='blocked'||browserControlHost?.snapshot().state==='blocked'||openCliBrowserHost?.snapshot().state==='blocked')Object.assign(input,{state:'blocked',writeBlocked:true});
+  if(current.state==='blocked'||deskDiveHost?.snapshot().state==='blocked'||browserControlHost?.snapshot().state==='blocked'||openCliBrowserHost?.snapshot().state==='blocked')Object.assign(input,{state:'blocked',writeBlocked:true});
   return {...publicStatus,preferenceRevision:preference?.revision,
     observationPreference:preference?.observationExportConfigured?preference.allowObservationExport:current.observationExportAllowed,
     ...(computerPreparationFailure?{failure:computerPreparationFailure,reason:computerPreparationFailure.message}:{}),
     ...(owned&&active?{activeTaskId:active}:{}),...(recoveryOwned&&recoveryTaskId?{recoveryTaskId}:{}),waitingConfirmation:owned&&current.waitingConfirmation===true,
     ...(owned&&current.waitingConfirmation&&reviewAction?{reviewAction}:{}),
     ...(missedOwned&&missedConfirmation?{missedConfirmation}:{}),
-    input,browser:{...(browserControlHost?.snapshot()??{state:'unavailable',available:false}),connected:openCliBrowserHost?.snapshot()},vision:computerVisionHost?.snapshot()??computerVisionConfig?.snapshot(),
+    input,skydive:deskDiveHost?.snapshot(),browser:{...(browserControlHost?.snapshot()??{state:'unavailable',available:false}),connected:openCliBrowserHost?.snapshot()},vision:computerVisionHost?.snapshot()??computerVisionConfig?.snapshot(),
     ...(computerPreparing?{state:'preparing',reason:'正在准备电脑组件；可以立即停止。'}:{})};
 }
 
@@ -1263,7 +1265,10 @@ function prepareComputerControl(scope) {
     if (!process.env.PA_WINDOWS_CONTROL_PYTHON && !existsSync(nativeDesktopExecutable(component))) {
       await prepareNativeDesktopComponent({...component,...context});
     }
-    if (!context.signal.aborted && computerControlConfig.snapshot().enabled) await windowsControlHost.start(context);
+    if (!context.signal.aborted && computerControlConfig.snapshot().enabled) {
+      await windowsControlHost.start(context);
+      await deskDiveHost?.start(context);
+    }
   }).catch(error => {
     if (!context.signal.aborted) computerPreparationFailure = computerControlFailure(error,'component_start');
   }).finally(() => {
@@ -1278,12 +1283,12 @@ async function stopComputerControl(){
   computerPreparing?.abort();
   await computerPreparation;
   if(computerLaunch){computerLaunch.stopped=true;conversationDelivery.interruptPending(computerLaunch.conversationId);}
-  const activeTasks=[...new Set([...computerTasks,...(windowsControlHost?.activeTasks?.()??[]),...(browserControlHost?.activeTasks?.()??[]),...(openCliBrowserHost?.activeTasks?.()??[])])]
+  const activeTasks=[...new Set([...computerTasks,...(windowsControlHost?.activeTasks?.()??[]),...(deskDiveHost?.activeTasks?.()??[]),...(browserControlHost?.activeTasks?.()??[]),...(openCliBrowserHost?.activeTasks?.()??[])])]
     .filter(taskId=>{try{return !terminalTaskStates.has(runtimeApplication.runtime.getTask(taskId).state);}catch{return false;}});
-  const stopped=await Promise.allSettled([windowsControlHost?.stop(),browserControlHost?.stop(),openCliBrowserHost?.stop()]);
+  const stopped=await Promise.allSettled([windowsControlHost?.stop(),deskDiveHost?.stop(),browserControlHost?.stop(),openCliBrowserHost?.stop()]);
   const cancelled=await Promise.allSettled(activeTasks.map(taskId=>client.call('task.cancel',{taskId,reason:'用户停止电脑输入'})));
   publish();
-  const failures=[...stopped.map((item,index)=>({item,stage:index===0?'stop.desktop':'stop.browser'})),
+  const failures=[...stopped.map((item,index)=>({item,stage:index===0?'stop.desktop':index===1?'stop.skydive':'stop.browser'})),
     ...cancelled.map(item=>({item,stage:'stop.task'}))].filter(({item})=>item.status==='rejected')
     .map(({item,stage})=>computerControlFailure(item.reason,stage));
   if(failures.length)throw new ProtocolError('RESULT_UNKNOWN','电脑输入或原任务停止尚未确认：'
@@ -3200,6 +3205,14 @@ async function initializeRuntime() {
             artifactDirectory:path.join(app.getPath('userData'),'computer-artifacts'),selectControl:input=>computerControlLaya.select(input),
             readOrdinaryEditWindow:input=>authorizationQuestionHost?.readOrdinaryEditWindow?.(input)}});
         windowsControlHost.configure({enabled:computerPreference.enabled,allowObservationExport:computerPreference.allowObservationExport||process.env.PA_WINDOWS_CONTROL_EXPORT==='1'});
+        deskDiveHost=createDesktopDeskDiveHost({
+          executable:locateDeskDiveExecutable({electronDir:dir,packaged:app.isPackaged,resourcesPath:process.resourcesPath}),
+          artifactDirectory:path.join(app.getPath('userData'),'computer-artifacts','skydive'),
+          isEnabled:()=>computerControlConfig?.snapshot().enabled===true,
+          isObservationExportAllowed:()=>computerControlConfig?.snapshot().enabled===true&&windowsControlHost?.snapshot().observationExportAllowed===true,
+          hasPresence:taskId=>windowsControlHost?.hasPresence(taskId)===true,
+          onUpdate:publish,
+        });
         await prepareComputerControl();
         browserControlHost=createBrowserControlHost({userDataPath:path.join(app.getPath('userData'),'controlled-browser'),
           downloadDirectory:path.join(app.getPath('downloads'),'Synstar'),
@@ -3227,7 +3240,7 @@ async function initializeRuntime() {
           isObservationAllowed:()=>computerControlConfig?.snapshot().enabled===true&&windowsControlHost?.snapshot().observationExportAllowed===true,
           hasPresence:taskId=>windowsControlHost?.hasPresence(taskId)===true,
           readArtifact:(driver,scope)=>{
-            const host=driver==='windows'?windowsControlHost:browserControlHost;
+            const host=driver==='windows'?windowsControlHost:driver==='skydive'?deskDiveHost:browserControlHost;
             const {metadataOnly,...request}=scope;
             if(metadataOnly)return host.readScreenshotArtifactMetadata(request);
             return host.readScreenshotArtifact(request);
@@ -3561,9 +3574,9 @@ async function initializeRuntime() {
       };
       const agentArtsTransportConfig = agentArtsConfig.transportConfig(cloudBinding);
       const desktopControl={
-        tools:[...(windowsControlHost?.tools??[]),...(browserControlHost?.tools??[]),...(openCliBrowserHost?.tools??[]),...(computerVisionHost?.tools??[])],
-        availability:[...(windowsControlHost?.competitionToolAvailability??[]),...(browserControlHost?.competitionToolAvailability??[]),...(openCliBrowserHost?.competitionToolAvailability??[]),...(computerVisionHost?.competitionToolAvailability??[])],
-        exports:[...(windowsControlHost?.competitionToolExports??[]),...(browserControlHost?.competitionToolExports??[]),...(openCliBrowserHost?.competitionToolExports??[]),...(computerVisionHost?.competitionToolExports??[])],
+        tools:[...(windowsControlHost?.tools??[]),...(deskDiveHost?.tools??[]),...(browserControlHost?.tools??[]),...(openCliBrowserHost?.tools??[]),...(computerVisionHost?.tools??[])],
+        availability:[...(windowsControlHost?.competitionToolAvailability??[]),...(deskDiveHost?.competitionToolAvailability??[]),...(browserControlHost?.competitionToolAvailability??[]),...(openCliBrowserHost?.competitionToolAvailability??[]),...(computerVisionHost?.competitionToolAvailability??[])],
+        exports:[...(windowsControlHost?.competitionToolExports??[]),...(deskDiveHost?.competitionToolExports??[]),...(browserControlHost?.competitionToolExports??[]),...(openCliBrowserHost?.competitionToolExports??[]),...(computerVisionHost?.competitionToolExports??[])],
       };
       const historyTool=syntheticMvp?undefined:createConversationHistoryTool({readContext:({taskId,signal})=>{
         const task=runtimeApplication.runtime.getTask(taskId);
@@ -4193,7 +4206,7 @@ async function initializeRuntime() {
           await f19Workflow?.preparePublicationQuestion?.(scope,authorizationQuestionHost);
           f19Workflow?.prepareRegressionQuestion?.(scope,authorizationQuestionHost);
           f19Workflow?.prepareCloseQuestion?.(scope,authorizationQuestionHost);
-          if(/^(?:computer\.desktop\.|computer\.request_access$|computer\.vision\.|browser\.)/.test(scope.toolName))computerTasks.add(scope.taskId);
+          if(/^(?:computer\.desktop\.|computer\.skydive\.|computer\.request_access$|computer\.vision\.|browser\.)/.test(scope.toolName))computerTasks.add(scope.taskId);
           if(['computer.desktop.focus','computer.desktop.click','computer.desktop.type','computer.desktop.set_value'].includes(scope.toolName)){
             const invocation=runtimeApplication.readAuthorizationQuestionInvocation(scope.taskId,scope.runId);
             const ordinaryEdit=invocation&&!detectSecretsInArguments(invocation)?windowsControlHost?.inspectOrdinaryEditTarget?.(invocation):undefined;
@@ -4255,13 +4268,13 @@ async function initializeRuntime() {
           ||scope.toolName==='workflow.host.f16_n05'
           ||scope.toolName==='github.registered_merge'||/^workflow\.host\.f18_/u.test(scope.toolName)
           ||scope.toolName==='github.pr.create'||scope.toolName==='github.registered_close_issue'||/^workflow\.host\.f19_/u.test(scope.toolName)
-          ||/^(?:computer\.desktop\.|computer\.vision\.|browser\.)/u.test(scope.toolName)
+          ||/^(?:computer\.desktop\.|computer\.skydive\.|computer\.vision\.|browser\.)/u.test(scope.toolName)
           ||/^(?:workspace\.|coding\.repair\.|workflow\.host\.f15_|workflow\.host\.f09_)/u.test(scope.toolName),
         prepareCompetitionToolExport:prepareWorkflowToolExport=async ({phase,taskId,runId,proposal,deadline,signal})=>{
           const scope={phase,taskId,runId,proposal,deadline,signal};
           await remoteMcpCompetition.prepare(scope);
           if(phase==='preflight'&&proposal?.toolName==='computer.request_access'&&computerControlConfig?.snapshot().enabled)computerControlLaya?.prepare();
-          if(phase==='preflight'&&(windowsControlHost?.requiresToolPresence(proposal?.toolName)||proposal?.toolName==='computer.vision.inspect'))await windowsControlHost?.prepareToolPresence({taskId,deadline,signal});
+          if(phase==='preflight'&&(windowsControlHost?.requiresToolPresence(proposal?.toolName)||deskDiveHost?.requiresToolPresence(proposal?.toolName)||proposal?.toolName==='computer.vision.inspect'))await windowsControlHost?.prepareToolPresence({taskId,deadline,signal});
           await computerVisionHost?.prepareExport(scope);
           await browserControlHost?.prepareExport(scope);
           await todoHost?.prepareExport?.(scope);
@@ -4392,6 +4405,7 @@ async function initializeRuntime() {
       }
       developerDeployment?.host.bind(runtimeApplication);
       windowsControlHost?.bind(runtimeApplication);
+      deskDiveHost?.bind(runtimeApplication);
       browserControlHost?.bind(runtimeApplication);
       openCliBrowserHost?.bind(runtimeApplication);
       installedSkillsHost.bindRuntime(runtimeApplication.runtime);
@@ -5312,6 +5326,23 @@ async function action(event, name, payload) {
       if(!computerControlConfig.snapshot().enabled)throw new ProtocolError('UNAUTHORIZED','请先启用电脑控制');
       await prepareComputerControl();
       return {computerControl:computerControlSnapshot()};
+    }
+    if(name==='computer.control.prepareDeskDive'){
+      if(payload!==undefined&&(!payload||typeof payload!=='object'||Object.keys(payload).length))throw new ProtocolError('INVALID_ARGUMENT','DeskDive 准备不接受额外参数');
+      if(!computerControlConfig.snapshot().enabled)throw new ProtocolError('UNAUTHORIZED','请先启用电脑控制');
+      if(!deskDiveHost)throw new ProtocolError('UNSUPPORTED_CAPABILITY','DeskDive 引擎尚未装配');
+      const context={signal:new AbortController().signal,deadline:new Date(Date.now()+120000).toISOString()};
+      const executable=await prepareDeskDiveComponent({electronDir:dir,packaged:app.isPackaged,resourcesPath:process.resourcesPath,...context});
+      await deskDiveHost.start(context,{executable});
+      publish();return {computerControl:computerControlSnapshot()};
+    }
+    if(name==='computer.control.testDeskDiveOverlay'){
+      if(payload!==undefined&&(!payload||typeof payload!=='object'||Object.keys(payload).length))throw new ProtocolError('INVALID_ARGUMENT','屏幕标注测试不接受额外参数');
+      if(!computerControlConfig.snapshot().enabled)throw new ProtocolError('UNAUTHORIZED','请先启用电脑控制');
+      if(!deskDiveHost)throw new ProtocolError('UNSUPPORTED_CAPABILITY','DeskDive 引擎尚未装配');
+      const context={signal:new AbortController().signal,deadline:new Date(Date.now()+15000).toISOString()};
+      const overlayTest=await deskDiveHost.testOverlay(context);
+      publish();return {computerControl:computerControlSnapshot(),overlayTest};
     }
     if(name==='computer.control.probeConnectedBrowser'){
       if(payload!==undefined&&(!payload||typeof payload!=='object'||Object.keys(payload).length))throw new ProtocolError('INVALID_ARGUMENT','扩展检测不接受额外参数');
@@ -7627,6 +7658,12 @@ app.whenReady().then(async () => {
       computerPreparing?.abort();
       windowsControlClosing??=windowsControlHost.close().then(()=>{windowsControlClosed=true;app.quit();})
         .catch(()=>{windowsControlClosing=undefined;reportQuitFailure('电脑控制进程停止尚未确认');});
+      return;
+    }
+    if(deskDiveHost&&!deskDiveClosed){
+      event.preventDefault();
+      deskDiveClosing??=deskDiveHost.close().then(()=>{deskDiveClosed=true;app.quit();})
+        .catch(()=>{deskDiveClosing=undefined;reportQuitFailure('DeskDive 桌面进程停止尚未确认');});
       return;
     }
     if(browserControlHost&&!browserControlClosed){
