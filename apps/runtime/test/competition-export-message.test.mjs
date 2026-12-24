@@ -127,3 +127,41 @@ for (const [name, damageReceipt] of [
     assert.equal(f.records.length, 2); // Older confirmed executions do not confirm the pending run.
   }
 });
+
+test('continuation canonicalizes -0 exported numbers so checkpoint verification succeeds', async t => {
+  const descriptor = {name: 'fixture.weather', version: '1.0.0',
+    inputSchema: {type: 'object', required: ['city'], additionalProperties: false, properties: {city: {type: 'string'}}},
+    outputSchema: {type: 'object', required: ['temp'], additionalProperties: false, properties: {temp: {type: 'number'}}},
+    sideEffect: 'read', requiredScopes: ['fixture:run'], idempotencySupport: true, recoverySupport: true, requiresPresence: false};
+  const requests = [];
+  const app = createRuntimeApplication({path: ':memory:', profile: 'huawei_ict_agentarts', competitionMaxSteps: 4,
+    tools: [{descriptor, execute: async () => ({temp: -0})}],
+    competitionToolAvailability: [{toolName: descriptor.name, toolVersion: descriptor.version, available: () => true}],
+    competitionToolExports: [{toolName: descriptor.name, toolVersion: descriptor.version,
+      exportPolicyVersion: 'fixture-v1', accepts: () => true, project: ({result}) => ({hourly: [{temp: result.temp}]})}],
+    coordination: {execute: syntheticCoordinationExecution(async request => {
+      requests.push(request);
+      if (!request.continuation) return {kind: 'tool_proposal', proposalId: 'neg-zero-proposal', toolName: descriptor.name,
+        toolVersion: descriptor.version, arguments: {city: '青岛'}, verification: 'unverified'};
+      return {kind: 'text', text: 'Confirmed -0 result consumed', verification: 'unverified'};
+    })},
+  });
+  t.after(() => app.close());
+  const client = new Client(app, Date.now);
+  await client.connect();
+  const {taskId} = await client.call('task.submit', {goal: 'Check negative zero weather export', conversationId: 'neg-zero'},
+    {idempotencyKey: 'neg-zero', timeoutMs: 30_000});
+  let task;
+  for (let i = 0; i < 400; i++) {
+    task = app.runtime.getTask(taskId);
+    if (['succeeded', 'failed', 'waiting_reconciliation'].includes(task.state) && app.activeTaskCount === 0) break;
+    for (const approval of (await client.call('approval.list', {taskId})).items) {
+      if (approval.state === 'pending') await client.call('authorization.respond', {approvalId: approval.approvalId,
+        expectedRevision: approval.revision, decision: 'allow_once'});
+    }
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.equal(task.state, 'succeeded');
+  assert.equal(requests.length, 2);
+  assert.ok(Object.is(requests[1].continuation.result.hourly[0].temp, 0));
+});

@@ -793,11 +793,11 @@ export async function runCoordinationWorker(
       if(result.verification!=='mock'&&!workerResult)await options.toolCatalog?.confirmDiscovery({taskId,runId,
         toolName:result.toolName,toolVersion:result.toolVersion,arguments:result.arguments,result:toolResult.result??null,
         deadline:context.deadline,signal:context.signal});
-      continuation = {
+      continuation = JSON.parse(JSON.stringify({
         proposalId: result.proposalId,
         state: 'confirmed',
         result: exportedResult,
-      };
+      })) as CoordinationContinuation;
       receipts.push({proposal: result, continuation,
         runId,...(workerResult?{workerSelection:workerResult.selection,workerRevision:inputRevision}:{}),
         ...(exportBinding ? {exportPolicyVersion: exportBinding.exportPolicyVersion} : {})});
