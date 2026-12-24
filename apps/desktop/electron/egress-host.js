@@ -641,3 +641,13 @@ export function createDesktopEgressHost({classifyLocally,approvePrivate,authoriz
     close(){closed=true;decisions.clear();},
   };
 }
+
+/** Trusted desktop composition injects this wrapper only into model transports. */
+export function createModelInputEgressHost(host) {
+  return Object.freeze({async prepare(input) {
+    if(classifyEgressSensitivity(input?.payload)==='secret') {
+      fail('UNAUTHORIZED','检测到疑似密钥、口令或令牌，不能发送到模型');
+    }
+    return host.prepare(input);
+  }});
+}

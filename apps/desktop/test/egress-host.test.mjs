@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {ProtocolError} from '@personal-agent/contracts';
-import {classifyEgressSensitivity,classifyKnownEgressContent,createDesktopEgressHost,extractFencedText,extractVerifiedPiiTokens,hasOnlyVerifiedPii,redactPiiPreview,redactSecretPreview} from '../electron/egress-host.js';
+import {classifyEgressSensitivity,classifyKnownEgressContent,createDesktopEgressHost,createModelInputEgressHost,extractFencedText,extractVerifiedPiiTokens,hasOnlyVerifiedPii,redactPiiPreview,redactSecretPreview} from '../electron/egress-host.js';
 import {createNativeEgressHost} from '../electron/egress-dialog-host.js';
 
 const request=(extra={})=>({requestId:'request-1',destination:'https://example.test/invoke',payload:'{"query":"summarize public documentation"}',
@@ -496,4 +497,32 @@ test('redactSecretPreview and redactPiiPreview fully mask multiline PEM blocks a
     assert.equal(deepPreview.includes('deep@example.test'),false);
     assert.match(deepPreview,/\[嵌套过深，内容已整体遮蔽\]/);
   }
+});
+
+test('model credentials are denied using trusted composition, not destination or caller-supplied purpose',async()=>{
+  let attempts=0,sends=0;
+  const general=createDesktopEgressHost({readEgressPolicy:()=>({mode:'full-access'}),authorizeSecretEgress:()=>{attempts++;return true;}});
+  const model=createModelInputEgressHost(general);
+  const fixture='local-only-fixture';
+  const payload=JSON.stringify({query:JSON.stringify({apiKey:fixture})});
+  const send=async(host,params)=>{const lease=await host.prepare(params);lease.assertBeforeSend(params);sends++;};
+  for(const destination of ['https://example.test/invoke','wss://example.test/invoke','https://example.test/other']){
+    await assert.rejects(send(model,request({destination,payload,purpose:'nonmodel'})),error=>denied(error)&&!error.message.includes(fixture));
+  }
+  assert.equal(attempts,0);assert.equal(sends,0);
+  await send(general,request({requestId:'external',payload,purpose:'model'}));
+  assert.equal(attempts,1);assert.equal(sends,1);
+  await send(model,request({requestId:'model-normal'}));
+  assert.equal(attempts,1);assert.equal(sends,2);
+});
+
+test('trusted desktop composition separates model inputs from GitHub and runner egress',()=>{
+  const main=readFileSync(new URL('../electron/main.js',import.meta.url),'utf8');
+  assert.match(main,/speechConfig\.preparePayload=scope=>modelInputEgressHost\.prepare/);
+  assert.match(main,/modelInputEgressHost=createModelInputEgressHost\(egressHost\);/);
+  for(const provider of ['agentArtsConfig','modelApiHost','computerVisionConfig']){
+    assert.ok(main.includes(provider+'.setEgressHost(modelInputEgressHost)'));
+  }
+  assert.match(main,/safeStorage, userData:app\.getPath\('userData'\),egressHost/);
+  assert.match(main,/questions:authorizationQuestionHost,egressHost,readCredential:readDutyCredential/);
 });

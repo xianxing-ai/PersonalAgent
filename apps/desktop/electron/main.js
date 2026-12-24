@@ -191,6 +191,7 @@ import {prepareWorkflowHostPreflight} from './workflow-host-preflight.js';
 import {createAgentArtsModelSettings,readDesktopExecutionModel,refreshAgentArtsModelsOnStartup} from './agentarts-model-settings.js';
 import {createAgentArtsConfig} from './agentarts-config.js';
 import {createNativeEgressHost} from './egress-dialog-host.js';
+import {createModelInputEgressHost} from './egress-host.js';
 import {extractGitSha40,extractFencedText,extractVerifiedPiiTokens,hasOnlyVerifiedPii} from './egress-host.js';
 import {createUsageBudgetProduct, isAutonomousRuntimeTask, modelApiUsageHooks} from './usage-budget-product.js';
 import {initializeDefaultWorkspace,readSavedWorkspaceStatus} from './default-workspace.js';
@@ -435,7 +436,7 @@ let sisPlaybackHost;
 let sisConfigHost;
 let liveConfig;
 let agentArtsConfig;
-let egressHost;
+let egressHost,modelInputEgressHost;
 const deletionGate=createDeletionConfirmationGate({
   getStore:()=>runtimeApplication.createHostStateStore('deletion-confirmation'),
   readUserTurn:()=>runtimeApplication.createHostStateStore('human-turns').get('latest'),
@@ -6943,7 +6944,7 @@ async function initializeSisVoice() {
   const speechConfig = accessKeyConfig
     ? {region, projectId, requestAuthPort:(await import('./huawei-sis-auth.js')).createHuaweiSisRequestAuth(accessKeyConfig)}
     : {region, projectId, tokenPort};
-  speechConfig.preparePayload=scope=>egressHost.prepare({...scope,isCurrent:()=>{
+  speechConfig.preparePayload=scope=>modelInputEgressHost.prepare({...scope,isCurrent:()=>{
     const current=accessKeyConfig?sisConfigHost.currentAccessKey():sisConfigHost.current();
     return scope.isCurrent()&&JSON.stringify(current)===JSON.stringify(selectedConfig);
   }});
@@ -7359,7 +7360,8 @@ app.whenReady().then(async () => {
         if(graph?.pendingSend?.requestId===requestId)return graph;
       }
     }});
-  agentArtsConfig.setEgressHost(egressHost);
+  modelInputEgressHost=createModelInputEgressHost(egressHost);
+  agentArtsConfig.setEgressHost(modelInputEgressHost);
   if(competitionMode&&!syntheticMvp) {
     try {
       const created=initializeDefaultWorkspace({userData:app.getPath('userData'),
@@ -7417,10 +7419,10 @@ app.whenReady().then(async () => {
     modelApiHost = createModelApiConfig({userData:app.getPath('userData'),safeStorage,
       isDefaultExecutionAvailable:()=>runtimeApplication?.isDefaultSubagentAvailable()===true,
       createGateway:createConfiguredSubagentModelGateway,createGuardedGateway:createConfiguredSubagentModelGateway,...usageHooks});
-    modelApiHost.setEgressHost(egressHost);
+    modelApiHost.setEgressHost(modelInputEgressHost);
     computerVisionConfig=createComputerVisionConfig({userData:app.getPath('userData'),safeStorage,
       createGateway:createConfiguredSubagentModelGateway,onUpdate:publish,...usageHooks});
-    computerVisionConfig.setEgressHost(egressHost);
+    computerVisionConfig.setEgressHost(modelInputEgressHost);
   }
   if (competitionMode && !syntheticMvp) {
     calendarConfig = createCalendarConfig({userData:app.getPath('userData'),safeStorage,question:authorizationQuestionPort});
