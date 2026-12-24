@@ -12,8 +12,10 @@ function fixture(t){
  return {host,requests,options,set(value){record=value;}};
 }
 test('weather uses the original host-tool task once and persists only the city',t=>{
- const f=fixture(t);f.host.configure({location:'青岛'});f.host.refresh();assert.equal(f.requests.length,2);assert.equal(f.requests[0].toolName,'weather.forecast');assert.deepEqual(f.requests[1].arguments,{location:'青岛',units:'metric'});
- const restored=createWeatherCardHost(f.options);assert.equal(restored.snapshot().location,'青岛');assert.equal(restored.snapshot().temp,undefined);restored.dispose();
+ const f=fixture(t);assert.equal(f.host.readLocation(),undefined);
+ f.host.configure({location:'青岛'});assert.equal(f.host.readLocation(),'青岛');
+ f.host.refresh();assert.equal(f.requests.length,2);assert.equal(f.requests[0].toolName,'weather.forecast');assert.deepEqual(f.requests[1].arguments,{location:'青岛',units:'metric'});
+ const restored=createWeatherCardHost(f.options);assert.equal(restored.readLocation(),'青岛');assert.equal(restored.snapshot().location,'青岛');assert.equal(restored.snapshot().temp,undefined);restored.dispose();
 });
 test('a succeeded task without confirmed Runtime evidence cannot become weather data',t=>{
  const f=fixture(t);f.host.configure({location:'青岛'});f.set({task:{state:'succeeded'},result:{forecast:{current:{temperature:99}}}});

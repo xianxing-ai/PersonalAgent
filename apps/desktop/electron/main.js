@@ -3269,7 +3269,10 @@ async function initializeRuntime() {
       if (syntheticFactSource) competitionCatalog = createDesktopCompetitionToolCatalog({
         rootPath: path.resolve(dir, '../fixtures/agentarts'), createWorkspaceReadTool,
       });
-      productTools = createPublicConnectorHost({systemObservationFactory:runtimeModule.createSystemObservationTool});
+      productTools = createPublicConnectorHost({
+        systemObservationFactory:runtimeModule.createSystemObservationTool,
+        readWeatherDefaultLocation:()=>weatherCardHost?.readLocation?.(),
+      });
       if(!syntheticMvp)imageWorkflowCatalog=createImageWorkflowCatalogHost({getApplication:()=>runtimeApplication,
         readWorkflowEntries:()=>workflowGraphComposition?.workflowEntries});
       if(!syntheticMvp){

@@ -58,7 +58,7 @@ export function createWeatherCardHost({userData,getApplication,readToolVersion,o
     catch(error){application.cancelPreparedHostToolTask(task.taskId,commandId,task.revision);operation=undefined;failure='天气请求未受理，请重试';throw error;}
     operation.state=readback.task.state;watch();return snapshot();
   }
-  return {snapshot,refresh,configure(input){
+  return {snapshot,refresh,readLocation(){return location || undefined;},configure(input){
     if(!input||Object.keys(input).some(key=>key!=='location')||!validLocation(input.location))throw Error('天气城市无效');
     read();if(operation&&!terminal.has(operation.state))throw Error('请等待当前天气查询结束');
     mkdirSync(userData,{recursive:true});writeFileSync(file+'.tmp',JSON.stringify({version:1,location:input.location}));renameSync(file+'.tmp',file);

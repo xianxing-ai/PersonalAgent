@@ -64,6 +64,18 @@ test('uses configured default location and per-request location overrides it', a
   assert.equal(overridden.forecast.location, 'Shanghai');
 });
 
+test('reads dynamic default location live and still refuses to guess when unset or blank', async () => {
+  let configured;
+  const {service} = makeService({readDefaultLocation: () => configured});
+  await assert.rejects(service.getForecast({date: '2026-09-06'}), {code: 'INVALID_ARGUMENT'});
+  configured = 'Beijing';
+  assert.equal((await service.getForecast({date: '2026-09-06'})).forecast.location, 'Beijing');
+  await assert.rejects(service.getForecast({location: '   ', date: '2026-09-06'}), {code: 'INVALID_ARGUMENT'});
+  configured = 'Shanghai';
+  assert.equal((await service.getForecast({date: '2026-09-05'})).forecast.location, 'Shanghai');
+  assert.equal((await service.getForecast({location: 'Beijing', date: '2026-09-06'})).forecast.location, 'Beijing');
+});
+
 test('defaults the date to the destination local day, not the UTC day', async () => {
   // 20:00Z on 2026-09-05 is 04:00 on 2026-09-06 in Beijing. The UTC day asked for the 5th and
   // silently returned yesterday's forecast.
