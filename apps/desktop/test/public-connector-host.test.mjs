@@ -185,3 +185,35 @@ test('the weather public projection publishes only the weather, never the place 
       'no resolution marker or confidence wording may leak into the public projection');
   } finally {host.close();}
 });
+
+test('public weather tool uses live configured default location and refuses to guess when unset', async () => {
+  let city;
+  const fetchImpl = async url => {
+    const text = String(url);
+    if (text.includes('geocoding-api.open-meteo.com')) {
+      return {ok: true, status: 200, json: async () => ({results: [{
+        id: 1, name: city, latitude: 36.0671, longitude: 120.3826, timezone: 'Asia/Shanghai', feature_code: 'PPLA', population: 6000000,
+      }]})};
+    }
+    return {ok: true, status: 200, json: async () => ({
+      current: {time: '2026-10-19T12:00', temperature_2m: 15, apparent_temperature: 14, relative_humidity_2m: 50, wind_speed_10m: 8, wind_direction_10m: 90, weather_code: 0},
+      daily: {time: ['2026-10-19'], temperature_2m_min: [10], temperature_2m_max: [18], precipitation_probability_max: [10], weather_code: [0]},
+      hourly: {time: ['2026-10-19T12:00'], temperature_2m: [15], precipitation_probability: [10], weather_code: [0]},
+    })};
+  };
+  const host = createPublicConnectorHost({
+    weatherProvider: new OpenMeteoProvider({fetchImpl, locationResolution: 'strict'}),
+    readWeatherDefaultLocation: () => city,
+    researchProvider: new OpenAlexProvider({fetchImpl: async () => {throw Error('unused');}}),
+  });
+  try {
+    const tool = host.tools.find(item => item.descriptor.name === 'weather.forecast');
+    await assert.rejects(tool.execute({date: '2026-10-19'}, {signal: new AbortController().signal}), {code: 'INVALID_ARGUMENT'});
+    city = '青岛';
+    const qingdao = await tool.execute({date: '2026-10-19'}, {signal: new AbortController().signal});
+    assert.equal(qingdao.forecast.location, '青岛');
+    city = '北京';
+    const beijing = await tool.execute({date: '2026-10-19'}, {signal: new AbortController().signal});
+    assert.equal(beijing.forecast.location, '北京');
+  } finally {host.close();}
+});

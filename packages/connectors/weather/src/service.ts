@@ -47,6 +47,7 @@ export interface WeatherServiceOptions {
   provider: WeatherProvider;
   now: () => number;
   defaultLocation?: string;
+  readDefaultLocation?: () => string | undefined;
   cacheTtlMs?: number;
 }
 
@@ -82,8 +83,14 @@ export class WeatherService {
 
   get providerVerification(): WeatherProvider['verification'] { return this.options.provider.verification; }
 
+  private resolveDefaultLocation(): string | undefined {
+    const dynamic = this.options.readDefaultLocation?.();
+    if (typeof dynamic === 'string' && dynamic.trim()) return dynamic.trim();
+    return this.defaultLocation;
+  }
+
   async getForecast(query: WeatherQuery, signal?: AbortSignal): Promise<WeatherResult> {
-    const location = (query.location ?? this.defaultLocation ?? '').trim();
+    const location = (query.location ?? this.resolveDefaultLocation() ?? '').trim();
     if (!location) throw new ProtocolError('INVALID_ARGUMENT', 'Weather location must come from the request or a configured default; refusing to guess');
     if (query.units !== undefined && !UNITS.includes(query.units)) throw new ProtocolError('INVALID_ARGUMENT', 'units must be metric or imperial');
     const now = this.options.now();

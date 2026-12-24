@@ -33,6 +33,7 @@ const defaultWeatherProvider = () => new weather.OpenMeteoProvider({
  */
 export function createPublicConnectorHost({systemObservationFactory,
   weatherProvider = defaultWeatherProvider(),
+  readWeatherDefaultLocation,
   researchProvider = new research.OpenAlexProvider()} = {}) {
   const publicResult = (name, version, project) => ({toolName:name, toolVersion:version,
     exportPolicyVersion:'public-connector-summary-v1', accepts:() => true,
@@ -48,7 +49,9 @@ export function createPublicConnectorHost({systemObservationFactory,
     modules:{weather, research, windows:{createSystemObservationTool:systemObservationFactory}},
     systemObservation:typeof systemObservationFactory === 'function',
     connectors:{
-      weather:{enabled:true, options:{provider:weatherProvider}, available:() => true},
+      weather:{enabled:true, options:{provider:weatherProvider,
+        ...(typeof readWeatherDefaultLocation === 'function' ? {readDefaultLocation:readWeatherDefaultLocation} : {})},
+        available:() => true},
       research:{enabled:true, options:{provider:researchProvider}, available:() => true},
     },
     exports:[
