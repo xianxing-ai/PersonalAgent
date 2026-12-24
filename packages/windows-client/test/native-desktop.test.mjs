@@ -556,3 +556,39 @@ test('#733 inspectOrdinaryEditTarget and readOrdinaryEditWindow gate ordinary sa
   const obsB=await f.observe();
   await assert.rejects(f.execute('type',{targetRef:obsB.snapshot.targetRef,controlRef:editControl,text:'wrong window'}),err=>isToolNotStartedError(err)&&err.code==='UNAUTHORIZED');
 });
+
+test('launch_app supports calculator/mspaint/explorer, caches target snapshot, and rejects text for non-notepad apps', async t => {
+  const f = fixture(t, {
+    async request(method, params) {
+      assert.equal(method, 'launch_app');
+      return {snapshot: f.snapshot(), verification: {state: 'verified', kind: 'app_launched'}};
+    },
+  });
+  await f.host.start(context());
+  for (const app of ['calculator', 'mspaint', 'explorer']) {
+    await assert.rejects(f.execute('launch_app', {app, text: 'forbidden'}), err => isToolNotStartedError(err) && err.code === 'INVALID_ARGUMENT');
+  }
+  assert.equal(f.calls.length, 0);
+  const launched = await f.execute('launch_app', {app: 'calculator'});
+  assert.equal(launched.state, 'verified');
+  assert.equal(launched.goalVerified, true);
+  assert.equal(launched.verification?.kind, 'app_launched');
+  assert.ok(typeof launched.snapshot?.targetRef === 'string');
+
+  // Verify createDesktopWindowsControlHost exports snapshot only when observationExportAllowed is true.
+  const wrappedAllowed = createDesktopWindowsControlHost({createControlHost: () => f.host, allowObservationExport: true, isFullAccess: () => true, now: () => clock});
+  t.after(() => wrappedAllowed.close());
+  wrappedAllowed.bind({runtime: {listTasks: () => ({items: []}), getTask: () => ({state: 'running'})}});
+  await wrappedAllowed.start(context());
+  const policyAllowed = wrappedAllowed.competitionToolExports.find(p => p.toolName === 'computer.desktop.launch_app');
+  const exportedWithSnap = policyAllowed.project({taskId: 'native-task', result: launched, signal: new AbortController().signal});
+  assert.equal(exportedWithSnap.snapshot.targetRef, launched.snapshot.targetRef);
+
+  const wrappedDenied = createDesktopWindowsControlHost({createControlHost: () => f.host, allowObservationExport: false, isFullAccess: () => false, registerConfirmation: () => () => {}, now: () => clock});
+  t.after(() => wrappedDenied.close());
+  wrappedDenied.bind({runtime: {listTasks: () => ({items: []}), getTask: () => ({state: 'running'})}});
+  await wrappedDenied.start(context());
+  const policyDenied = wrappedDenied.competitionToolExports.find(p => p.toolName === 'computer.desktop.launch_app');
+  const exportedNoSnap = policyDenied.project({taskId: 'native-task', result: launched, signal: new AbortController().signal});
+  assert.equal(exportedNoSnap.snapshot, undefined);
+});

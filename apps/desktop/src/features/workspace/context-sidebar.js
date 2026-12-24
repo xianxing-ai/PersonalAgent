@@ -20,13 +20,17 @@ export function mountContextSidebar(side, hero, board, invoke) {
   }
   const computer = document.createElement('section');
   computer.className = 'cc-computer';
-  computer.innerHTML = '<div class="cc-computer-header"><h2>电脑</h2><div class="cc-computer-quickbar"><button type="button" class="cc-quick-btn" data-quick-computer="settings">浏览器连接</button><span role="status" data-settings-status></span></div></div><details><summary><strong>VPS 电脑</strong><small role="status">读取主机中…</small></summary><div data-runner-controls><button type="button" class="btn btn-sm" data-refresh>刷新主机</button></div></details>';
+  computer.innerHTML = '<div class="cc-computer-header"><h2>电脑</h2><div class="cc-computer-quickbar"><button type="button" class="cc-quick-btn" data-quick-computer="settings">引擎与浏览器</button><button type="button" class="cc-quick-btn cc-quick-stop" data-quick-computer="stop" title="立即停止所有桌面与浏览器输入">急停</button><span role="status" data-settings-status></span></div></div><div class="cc-engine-pills" data-engine-pills aria-label="电脑操控引擎状态"><span class="cc-engine-pill" data-engine="native" data-tone="off"><i></i>原生桌面</span><span class="cc-engine-pill" data-engine="skydive" data-tone="off"><i></i>Skydive</span><span class="cc-engine-pill" data-engine="browser" data-tone="off"><i></i>浏览器</span></div><details><summary><strong>VPS 电脑</strong><small role="status">读取主机中…</small></summary><div data-runner-controls><button type="button" class="btn btn-sm" data-refresh>刷新主机</button></div></details>';
   const details = computer.querySelector('details');
   const status = computer.querySelector('small');
   const controls = computer.querySelector('[data-runner-controls]');
   const refreshButton = controls.querySelector('[data-refresh]');
   const quickSettings = computer.querySelector('[data-quick-computer="settings"]');
+  const quickStop = computer.querySelector('[data-quick-computer="stop"]');
   const settingsStatus = computer.querySelector('[data-settings-status]');
+  const nativePill = computer.querySelector('[data-engine="native"]');
+  const skydivePill = computer.querySelector('[data-engine="skydive"]');
+  const browserPill = computer.querySelector('[data-engine="browser"]');
   const heartbeat = document.createElement('p');
   heartbeat.setAttribute('role', 'status');
   controls.append(heartbeat);
@@ -42,6 +46,29 @@ export function mountContextSidebar(side, hero, board, invoke) {
       if (!disposed) quickSettings.disabled = false;
     }
   };
+  quickStop.onclick = async () => {
+    if (disposed || quickStop.disabled) return;
+    quickStop.disabled = true;
+    settingsStatus.textContent = '急停中…';
+    try {
+      await invoke('computer.control.stop', {});
+      if (!disposed) settingsStatus.textContent = '已停止电脑输入';
+    } catch (error) {
+      if (!disposed) settingsStatus.textContent = error?.message ? `急停失败：${String(error.message).slice(0, 140)}` : '急停失败';
+    } finally {
+      if (!disposed) quickStop.disabled = false;
+    }
+  };
+  function updateComputerControl(cc) {
+    if (disposed || !cc) return;
+    const enabled = cc.enabled === true;
+    const nativeTone = cc.state === 'blocked' ? 'danger' : enabled && cc.providerAvailable ? 'ok' : cc.state === 'preparing' ? 'warn' : 'off';
+    const skydiveTone = cc.skydive?.state === 'blocked' ? 'danger' : enabled && cc.skydive?.providerAvailable ? 'ok' : 'off';
+    const browserTone = cc.browser?.state === 'blocked' ? 'danger' : cc.browser?.available ? 'ok' : 'off';
+    if (nativePill) nativePill.dataset.tone = nativeTone;
+    if (skydivePill) skydivePill.dataset.tone = skydiveTone;
+    if (browserPill) browserPill.dataset.tone = browserTone;
+  }
   let hosts = [], disposed = false, hostsRead;
   function readHosts() {
     if (!hostsRead) hostsRead = invoke('runner.hosts.list', {}).finally(() => { hostsRead = undefined; });
@@ -107,4 +134,5 @@ export function mountContextSidebar(side, hero, board, invoke) {
     observer.disconnect();
     runners.dispose();
   }, {once: true});
+  return {updateComputerControl};
 }

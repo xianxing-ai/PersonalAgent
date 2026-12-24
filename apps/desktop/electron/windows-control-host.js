@@ -6,6 +6,7 @@ import {skippedNotepadAttempt} from './reconciliation-conflict.js';
 
 const REQUEST_TOOL = 'computer.request_access';
 const LAUNCH_TOOL = 'computer.desktop.launch_app';
+const LAUNCHABLE_APPS = new Set(['notepad', 'calculator', 'mspaint', 'explorer']);
 const LEGACY_PRESENCE_MISS = 'windows-desktop-presence-miss:v1';
 const PRESENCE_MISS_PREFIX = 'windows-desktop-presence-miss:v2:';
 const PRESENCE_RECONFIRMED_PREFIX = 'windows-desktop-presence-reconfirmed:v2:';
@@ -253,7 +254,7 @@ export function createDesktopWindowsControlHost({createControlHost, pythonExecut
       || !controlName(identity.toolName) || identity.toolVersion!==VERSION
       || !SHA.test(identity.argumentsDigest) || !SHA.test(identity.observationDigest)
       || typeof identity.authorizationRef!=='string' || !identity.authorizationRef
-      || (launching?providedBinding!=='notepad':!/^[a-f0-9-]{36}$/.test(providedBinding)))fail('INVALID_ARGUMENT','电脑操作原始身份无效');
+      || (launching?!LAUNCHABLE_APPS.has(providedBinding):!/^[a-f0-9-]{36}$/.test(providedBinding)))fail('INVALID_ARGUMENT','电脑操作原始身份无效');
     if(!execution || !execution.arguments || typeof execution.arguments!=='object')fail('UNAUTHORIZED','缺少原始Runtime参数');
     active(execution);
     const task=application.runtime.getTask(identity.taskId);
@@ -425,7 +426,7 @@ export function createDesktopWindowsControlHost({createControlHost, pythonExecut
     get competitionToolAvailability(){return [requestTool,...(provider?.tools??[])].map(tool=>({toolName:tool.descriptor.name,toolVersion:VERSION,
       publicEnumPaths:['/app','/button','/direction','/type','/caret_position','/operation'],
       ...(tool.descriptor.name===REQUEST_TOOL?{publicDescription:'Call only when a necessary step needs real user presence or review. Pass action to show the specific step and request a real gesture, even under full access. Wait at most 30 seconds. If not_present, skip that step, do the rest, and report what was skipped. Routine launch_app does not need this.'}
-        :tool.descriptor.name==='computer.desktop.launch_app'?{publicDescription:'Call with app=notepad and text to open a new blank system Notepad, write the user-requested text and verify it by reading it back in one operation. Omit text when the user only asks to open Notepad. This action does not require computer.request_access.'}
+        :tool.descriptor.name==='computer.desktop.launch_app'?{publicDescription:'Launch a controlled Windows system app: notepad, calculator, mspaint, or explorer. For notepad, optionally pass text to open, write and verify readback in one operation. For calculator, mspaint, or explorer, omit text to launch and receive a live snapshot with targetRef. This action does not require computer.request_access.'}
         :tool.descriptor.name==='computer.desktop.suggest_control'?{publicDescription:'Optional local Laya suggestion for choosing an observed control for a simple operation. Pass the current targetRef and operation after observing; it never performs an action or grants permission. The suggestion is valid only for that observation. Review or unavailable means use the original observation or observe again.'}:{}),
       available:async context=>!closed&&enabled&&state.available&&provider?.health().state==='ready'
         && provider?.supportsTool?.(tool.descriptor.name)!==false
@@ -444,8 +445,10 @@ export function createDesktopWindowsControlHost({createControlHost, pythonExecut
         if(tool.descriptor.name===LAUNCH_TOOL){
           const kind=result.verification?.kind;
           if(result.source!=='windows-native'||result.state!=='verified'||result.verification?.state!=='verified'
-            || !['app_launched','value'].includes(kind))fail('RESULT_UNKNOWN','原记事本操作没有可核实的回执');
-          return {source:'windows-native',state:'verified',goalVerified:true,verification:{state:'verified',kind}};
+            || !['app_launched','value'].includes(kind))fail('RESULT_UNKNOWN','原应用操作没有可核实的回执');
+          return {source:'windows-native',state:'verified',goalVerified:true,
+            ...(observationExportAllowed()&&result.snapshot?{snapshot:structuredClone(result.snapshot)}:{}),
+            verification:{state:'verified',kind}};
         }
         if(tool.descriptor.name!==REQUEST_TOOL&&(!observationExportAllowed()
           ||requiresToolPresence(tool.descriptor.name)&&!hasPresence(taskId)))fail('UNAUTHORIZED','本机观察结果出口许可已过期');

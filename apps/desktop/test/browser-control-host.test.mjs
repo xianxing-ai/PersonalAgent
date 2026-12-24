@@ -29,7 +29,8 @@ async function fixture(options={}) {
     isClosed:()=>terminated,url:()=>url,mainFrame:()=>browserPage,on:(...args)=>pageEvents.on(...args),
     async goto(next){calls.push(['goto',next]);await request(next,true);url=next;if(afterGoto)await afterGoto();},
     async goBack(){calls.push(['back']);url='https://example.com/';},
-    async evaluate(_fn,args){if(args?.fields)return args.fields.every(field=>controls().find(item=>item.ref===field.ref)?.value===field.value);
+    async evaluate(fn,args){if(options.evaluate)return options.evaluate(fn,args);
+      if(args?.fields)return args.fields.every(field=>controls().find(item=>item.ref===field.ref)?.value===field.value);
       if(args?.attribute)return {title:'Synthetic page',text:`Count ${count}`,controls:controls(),truncated:false};return protectedFocus;},
     locator(selector){
       const id=/="(r\d+)"/.exec(selector)?.[1],entry=controls().find(c=>c.ref===id);
@@ -562,4 +563,53 @@ test('allowFakeIpProxy permits public domains resolved to 198.18.x.x while keepi
     assert.deepEqual(dials,[{host:'198.18.1.132',port:80}]);
     assert.equal((await proxyRequest(proxy,'http://198.18.1.132/',{'proxy-authorization':proxyAuthorization(proxy)})).status,403);
   }finally{await proxy.close();await stopServer(target);}
+});
+
+test('readDocument extracts submit input value label and emits non-leaking protected control hint for password fields',async()=>{
+  const mkEl=(tag,type,attrs={})=>{
+    const store=new Map(Object.entries(attrs));
+    if(type)store.set('type',type);
+    return {
+      tagName:tag.toUpperCase(),type:type||'',value:attrs.value??'',innerText:attrs.innerText??'',disabled:false,href:attrs.href??'',
+      getAttribute:k=>store.get(k)??null,
+      setAttribute:(k,v)=>store.set(k,String(v)),
+      removeAttribute:k=>store.delete(k),
+      hasAttribute:k=>store.has(k),
+      closest:()=>null,
+      getBoundingClientRect:()=>({x:10,y:10,left:10,top:10,right:110,bottom:40,width:100,height:30}),
+      labels:[],
+      querySelector:()=>null,
+    };
+  };
+  const submitEl=mkEl('input','submit',{value:'立即注册'});
+  const passwordEl=mkEl('input','password',{value:'SECRET_DO_NOT_LEAK'});
+  const f=await fixture({
+    evaluate(fn,args){
+      if(!args?.attribute)return false;
+      const prev={document:globalThis.document,getComputedStyle:globalThis.getComputedStyle,NodeFilter:globalThis.NodeFilter,innerWidth:globalThis.innerWidth,innerHeight:globalThis.innerHeight};
+      globalThis.getComputedStyle=()=>({visibility:'visible',display:'block'});
+      globalThis.NodeFilter={SHOW_TEXT:4};
+      globalThis.innerWidth=1280;globalThis.innerHeight=800;
+      globalThis.document={
+        title:'注册页',
+        body:{nodeType:1,closest:()=>null},
+        activeElement:null,
+        querySelectorAll:sel=>{
+          if(sel.includes('password'))return [passwordEl];
+          if(sel.includes('submit')||sel.includes('button'))return [submitEl];
+          return [];
+        },
+        createTreeWalker:()=>({nextNode:()=>null}),
+        createRange:()=>({selectNodeContents:()=>{},getClientRects:()=>[]}),
+      };
+      try{return fn(args);}finally{Object.assign(globalThis,prev);}
+    },
+  });
+  try{
+    const opened=await f.invoke('open',{url:'https://example.com/signup'});
+    assert.equal(opened.controls.some(c=>c.tag==='input'&&c.role==='button'&&c.name==='立即注册'),true);
+    assert.equal(opened.controls.some(c=>c.inputType==='password'),false);
+    assert.match(opened.text,/受保护控件提示：本页检测到 密码框/);
+    assert.equal(opened.text.includes('SECRET_DO_NOT_LEAK'),false);
+  }finally{await f.close();}
 });

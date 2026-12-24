@@ -5,7 +5,7 @@ const aliases = {
   models: 'API AgentArts 运行时 网关 密钥 模型 视觉 截图 主模型 子模型 观测 AK SK 思考',
   capabilities: 'MCP Skills 技能 插件 能力 28图 工作流 目录 workflow catalog',
   dashboard: '看板 趋势 汇总 周期 花销 邮件 时间',
-  connections: '连接器 邮件 日历 订阅 待办 提醒 简报 浏览器 代理 OpenCLI Chrome Edge VPS 云电脑 远端执行器 SSH',
+  connections: '连接器 邮件 日历 订阅 待办 提醒 简报 浏览器 代理 OpenCLI Chrome Edge VPS 云电脑 远端执行器 SSH DeskDive Skydive 屏幕标注 桌面操控 电脑操控 WindowsHost',
   authorizations: '授权 审批 安全 权限 沙箱 电脑 操控 工人 本机 窗口观察',
   tasks: '进度 执行 Evidence 证据 任务',
   activity: '活动 持续责任 时间线 撤销 为什么 它替我做了什么',
