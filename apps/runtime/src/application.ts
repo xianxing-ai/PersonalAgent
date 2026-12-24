@@ -9,7 +9,9 @@ export type {CloudSkillRuntimeHostPort} from './application/runtime-application.
 export type {CoordinationGoalTokenBudget} from './application/context-binding.js';
 export {compactConversationContext,retainedContextBoundary,CONTEXT_COMPACTION_CHECKPOINT} from './application/context-compaction.js';
 export type {ContextCompactionPolicy,ContextCompactionScope,ContextSummaryRequest,ContextCompactionReceipt,
-  RuntimeContextCompactionOptions} from './application/context-compaction.js';
+  ContextSummaryIdentity,ContextSummaryPersistence,RuntimeContextCompactionOptions} from './application/context-compaction.js';
+export type {StructuredConversationSummary,SummaryClaim} from './application/structured-context-summary.js';
+export {createContextSummaryPersistence} from './application/context-summary-persistence.js';
 export {createContextModelSummarizer} from './application/context-compaction-model.js';
 export type {ContextSummaryModelOptions} from './application/context-compaction-model.js';
 export type {PrepareCompetitionToolExport,CompetitionToolExport,CoordinationWorkerCapabilityPort} from './application/coordination.js';

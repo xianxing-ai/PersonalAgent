@@ -3095,6 +3095,7 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
         if(compaction.policy.maxCharacters>COORDINATION_GOAL_CHARACTER_LIMIT)
           throw new ProtocolError('INVALID_ARGUMENT','Compaction cannot enlarge the original Coordination character budget');
         const modelConfigurationRef=compaction.modelConfigurationRef,summarize=compaction.summarize,
+          summaryFormat=compaction.summaryFormat,persistence=compaction.persistence,
           readSnapshot=compaction.readSnapshot,compactionKey=checkpointKey+':'+CONTEXT_COMPACTION_CHECKPOINT;
         let cache=this.contextSummaryCaches.get(compaction);
         if(!cache){cache=new Map();this.contextSummaryCaches.set(compaction,cache);}
@@ -3102,6 +3103,7 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
           ??compactionScope.conversationId;
         const previous=cache.get(cacheConversationId);
         compacted=await compactConversationContext({scope:compactionScope,policy:compaction.policy,modelConfigurationRef,
+          ...(summaryFormat===undefined?{}:{summaryFormat}),...(persistence===undefined?{}:{persistence}),
           force:manualCompaction,cacheConversationId,...(previous?{previous}:{}),remember:value=>{
             cache!.delete(cacheConversationId);cache!.set(cacheConversationId,value);
             // Bound process-only projections. Eviction regenerates from original history.
@@ -3117,6 +3119,7 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
           assertCurrent:()=>{
             this.assertCompetitionTaskConfiguration(request.taskId);this.assertInputActive(request);
             if(hooks.contextCompaction!==compaction||compaction.modelConfigurationRef!==modelConfigurationRef
+              ||compaction.summaryFormat!==summaryFormat||compaction.persistence!==persistence
               ||compaction.summarize!==summarize||compaction.readSnapshot!==readSnapshot)
               throw new ProtocolError('REVISION_CONFLICT','Original conversation compaction host changed');
             const guarded:unknown=compaction.assertCurrent(compactionScope);

@@ -1,5 +1,18 @@
 # Runtime task core
 
+## 结构化会话压缩
+
+Competition 受信宿主可以选用 `summaryFormat: 'structured-v2'`，并为配套摘要模型设置
+`format: 'structured-v2'`。第一阶段按来源位置提取原文，第二阶段只安排提取项顺序并
+指认历史目标。Runtime 校验两阶段 JSON 和原文引用，并按原消息角色标注陈述来源。
+原规则保护的约束、活跃任务和近期完整轮次继续保留原文。两阶段沿既有授权、截止时间、
+凭据后来源检查和无工具的摘要模型出口运行。
+
+持久缓存可通过 `createContextSummaryPersistence` 接到 V2-02 派生存储。宿主必须提供
+来自原始历史的当前世代。只有来源、模型、编译目标、策略和分段范围全部匹配才复用缓存。
+旧检查点及纯文本摘要兼容，跨格式切换需要重新提交原任务。当前验证使用合成模型和本地加密
+SQLite，Desktop 默认继续使用已配置的压缩流程。
+
 Competition F20 接收受信 Desktop 宿主提供的 `f20WorkflowWorkerPorts` 与 `harnessCandidates.readF20WorkspaceRef`。Runtime 在原会话的子任务中校验两份本机读取和 Laya 选择。图里的 `workspace.run_allowed_command` 只接受预先配置的 recipe。宿主将它绑定到选中的候选，在隔离副本中执行原 `coding.repair.trial`。云端只接收签名的命令结果投影。最终结果还需核对原样例、源摘要、隔离产物及审查回执。此流程不发布文档。
 
 Desktop 消费端读取 `readF20WorkflowBinding`、`readF20TrialBinding` 和 `readF20HarnessContext`。原本机试验保存在 `confirmedOperations[].result`，已授权的图端投影保存在 `exportedResult`。Desktop 设置入口绑定原工作区、原生隔离 recipe 及出机许可。真实验收应在固定 AgentArts 版本上从普通对话执行同一案例。
