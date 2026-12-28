@@ -1,5 +1,13 @@
 # 当前接口目录与冻结登记
 
+## 2026-11-25 Context V2 结构化压缩（provisional）
+
+Runtime 沿现有压缩入口增加可选的 `structured-v2` 和受信缓存端口。两个模型阶段均需
+原来源校验、实际发送守卫和出机授权。摘要只使用通过 JSON Schema 与原文查验的引用，
+答复中的执行说法标为助手陈述。持久缓存按来源、策略、模型、目标及分段边界激活，
+并在解密和实际发送前重验。原任务检查点继续保存摘要和来源的哈希。
+见 [Runtime README](../../apps/runtime/README.md#结构化会话压缩)。
+
 ## 2026-11-25 Context V2 会话记忆存储（provisional）
 
 `@personal-agent/conversation-memory` 复用共享 SQLite 迁移，在独立派生数据库保存加密的

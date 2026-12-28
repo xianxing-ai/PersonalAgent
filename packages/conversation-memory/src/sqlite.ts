@@ -126,9 +126,10 @@ export function openConversationMemory({path, namespace, cipher}: {
     `summary:${id}:${identity([index, ...ranges])}`;
 
   async function saveDerivedSummary(source: ConversationSourceBinding, key: SummaryKey,
-    segments: readonly SummarySegment[], createdAtMs: number): Promise<void> {
+    segments: readonly SummarySegment[], createdAtMs: number, assertOriginal?: () => void): Promise<void> {
     source = {...source};
     key = {...key};
+    assertOriginal?.();
     assertCurrent(source);
     const id = summaryId(source, key);
     if (!validTime(createdAtMs) || segments.length === 0 || segments.some(segment =>
@@ -146,6 +147,7 @@ export function openConversationMemory({path, namespace, cipher}: {
     const summaryDigest = identity(rows.map(row =>
       [row.rangeDigest, row.firstMessageDigest, row.lastMessageDigest, row.digest]));
     transaction(db, () => {
+      assertOriginal?.();
       assertCurrent(source);
       const inserted = insertReceipt.run(id, namespace, source.conversationId, source.sourceDigest, source.generation,
         key.goalDigest, key.policyVersion, key.modelRef, summaryDigest, rows.length, createdAtMs);
