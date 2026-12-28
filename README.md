@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/synstar-logo.jpg" alt="Synstar 衔星" width="640" />
+</p>
+
 # Synstar
 
 **面向 Windows 的常驻型个人认知智能体系统（Resident Cognitive Agent System for Windows）**
@@ -84,6 +88,7 @@
 - [当前接口目录（INTERFACE CATALOG）](docs/interfaces/CURRENT_INTERFACE_CATALOG.md)：逐接口冻结状态（Frozen / Provisional / Unavailable）、生产可用性门槛与验证证据。
 - [公共开发协议（DEVELOPMENT PROTOCOL）](docs/DEVELOPMENT_PROTOCOL.md)：任务生命周期、事件流、工具调用、连接器契约与跨模块联调规范。
 - [云端编排 Profile 与验收规范](docs/competition/HUAWEI_ICT_AGENTARTS_PROFILE.md)：端云协同主路径、云端编排与本地 Profile 边界及验收矩阵。
+- [品牌视觉资产（Brand Assets）](docs/assets/README.md)：官方 Logo 主视觉（`Synstar` / 衔星）资产登记。
 
 ### 研发管理与协作准则
 - [开发计划与路线图（ROADMAP）](docs/ROADMAP.md)：阶段里程碑、工作包状态与演进计划。
