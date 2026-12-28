@@ -42,7 +42,7 @@ export type DesktopControlAttempt = {
   taskId: string; runId: string; toolName: string; toolVersion: string;
   authorizationRef: string; argumentsDigest: string;
   observationDigest: string;
-} & ({targetRef: string; app?: never} | {app: 'notepad'; targetRef?: never});
+} & ({targetRef: string; app?: never} | {app: 'notepad' | 'calculator' | 'mspaint' | 'explorer'; targetRef?: never});
 /** Implement with the existing Runtime create-only checkpoint. A duplicate must reject,
  * including after restart; this provider never owns task state or replays a write. */
 export interface DesktopControlAttempts {

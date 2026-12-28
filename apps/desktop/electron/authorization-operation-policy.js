@@ -200,8 +200,24 @@ function browserOperationSummary(name,args) {
 }
 export function operationSummary(source) {
   const args=source.arguments??{},name=source.toolName;
-  if(name==='computer.desktop.launch_app'&&args.app==='notepad')
-    return typeof args.text==='string'?`在本机打开新的空白记事本，写入 ${quotedPreview(args.text)}，并读回核对。`:'在本机打开一个新的空白记事本窗口。';
+  if(name==='computer.desktop.launch_app'){
+    if(args.app==='notepad')
+      return typeof args.text==='string'?`在本机打开新的空白记事本，写入 ${quotedPreview(args.text)}，并读回核对。`:'在本机打开一个新的空白记事本窗口。';
+    const appNames={calculator:'系统计算器',mspaint:'系统画图',explorer:'文件资源管理器'};
+    return `在本机打开${(appNames[args.app]??clean(args.app))||'受控系统应用'}窗口。`;
+  }
+  if(name==='computer.skydive.status')return '查询 DeskDive（开源 Skydive 桌面引擎）当前会话状态。';
+  if(name==='computer.skydive.observe')return '通过 DeskDive 捕获当前桌面无 HUD 画面并保存为本机临时截图产物。';
+  if(name==='computer.skydive.annotate'){
+    const count=Array.isArray(args.shapes)?args.shapes.length:0;
+    return count===0?'清除桌面上的 Skydive 屏幕视觉标注。':`在桌面上绘制 ${count} 处鼠标可穿透的 Skydive 视觉指引标注。`;
+  }
+  if(name==='computer.skydive.act'){
+    const actionKey=args.action&&typeof args.action==='object'?Object.keys(args.action)[0]:undefined;
+    const semantic=args.semantic_action&&typeof args.semantic_action==='object'?clean(args.semantic_action.intent):'';
+    return `通过 DeskDive 执行一次受控桌面动作${actionKey?`（${clean(actionKey)}）`:semantic?`（${semantic}）`:''}。`;
+  }
+  if(name==='computer.skydive.stop')return '立即停止 DeskDive 桌面自动化并释放输入。';
   if(name.startsWith('browser.')){
     const description=browserOperationSummary(name,args);
     if(description)return description;

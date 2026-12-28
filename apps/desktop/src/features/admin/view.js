@@ -13,7 +13,7 @@ import {mountUsageBudget} from './usage-budget.js';
 import {mountProactiveControls} from '../../app/proactive-controls.js';
 import {mountProactiveWorkflowControls} from '../../app/proactive-workflow-controls.js';
 import {mountProactiveTaskControls} from '../../app/proactive-task-controls.js';
-import {mountComputerControls,mountBrowserConnections} from '../../app/computer-controls.js';
+import {mountComputerControls,mountBrowserConnections,mountDesktopEngineControls} from '../../app/computer-controls.js';
 import {mountRemoteRunners} from '../conversation/remote-runners.js';
 import {mountComputerVisionControls} from '../../app/computer-vision-controls.js';
 import {mountMailControls} from '../../app/mail-controls.js';
@@ -293,8 +293,8 @@ export function mountAdmin(root, invoke, escape) {
   let modelApiSignature,agentArtsModelRoot,agentArtsConnectionRoot,modelApiRoot,renderedContentMarkup,renderedPreferenceKey;
   let authorizationSettingsRoot,authorizationSettingsControls;
   window.addEventListener('unload',()=>authorizationSettingsControls?.dispose(),{once:true});
-  let browserConnections, vpsRoot, vpsControls, connectionsVisible = false;
-  window.addEventListener('unload',()=>{computerControls?.dispose();computerVisionControls?.dispose();browserConnections?.dispose();vpsControls?.dispose();},{once:true});
+  let desktopEngineControls, browserConnections, vpsRoot, vpsControls, connectionsVisible = false;
+  window.addEventListener('unload',()=>{computerControls?.dispose();computerVisionControls?.dispose();desktopEngineControls?.dispose();browserConnections?.dispose();vpsControls?.dispose();},{once:true});
   const showPage = mountPageMotion(root.querySelector('.main'));
 
   function capabilityTable(data) {
@@ -638,6 +638,7 @@ export function mountAdmin(root, invoke, escape) {
     if (section==='authorizations') computerControls ??= mountComputerControls(main,invoke);
     computerControls?.render(data.computerControl);computerControls?.show(section==='authorizations');
     if (section==='connections') {
+      desktopEngineControls ??= mountDesktopEngineControls(main,invoke);
       browserConnections ??= mountBrowserConnections(main,invoke);
       if (!vpsControls) {
         vpsRoot = document.createElement('section');
@@ -654,6 +655,7 @@ export function mountAdmin(root, invoke, escape) {
         void vpsControls.refresh();
       }
     } else { connectionsVisible = false; }
+    desktopEngineControls?.render(data.computerControl);desktopEngineControls?.show(connectionsVisible);
     browserConnections?.render(data.computerControl);browserConnections?.show(connectionsVisible);
     if (vpsRoot) vpsRoot.hidden = !connectionsVisible;
     if (section==='models') computerVisionControls ??= markProMounted(main, () => mountComputerVisionControls(main,invoke));

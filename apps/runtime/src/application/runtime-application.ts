@@ -25,7 +25,7 @@ import type {RuntimeF09WorkflowWorkerOptions,RuntimeF09WorkflowWorkerCapability}
 import {createRuntimeConfiguredWorkflowCapability,runtimeConfiguredWorkflowConfigured} from './configured-workflow-worker.js';
 import type {RuntimeConfiguredWorkflowOptions,RuntimeConfiguredWorkflowCapability,RuntimeConfiguredWorkflowBindingScope,
   RuntimeConfiguredWorkflowBinding} from './configured-workflow-worker.js';
-import {capabilityContext,isDirectNotepadRequest} from './capability-context.js';
+import {capabilityContext,computerOrVpsWorkerGoal,isDirectComputerOrVpsRequest,isDirectNotepadRequest} from './capability-context.js';
 import {bindNotepadWorker,NOTEPAD_INTENT,NOTEPAD_TOOL,assertNotepadWorkerComplete} from './notepad-worker.js';
 import {BROWSER_TURN,BROWSER_WORKER,BROWSER_EXPORT_WITHHELD,browserIntent,bindBrowserTurn,bindBrowserWorker,browserWorkerGoal,browserWorkerSource,assertBrowserWorkerComplete,explicitlyRequestedBrowserUrl,requestedPlayback,requestedBrowserLinkNavigation,browserReadExcerpt} from './browser-worker.js';
 import {browserPreparationIntent,preparationMatches,requestedChoices,type PreparationControl} from './browser-preparation.js';
@@ -3021,7 +3021,8 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
       try {
         this.assertContextHooksAvailable(request.taskId);
         const strategy=experienceText&&request.goal.length+experienceText.length<=COORDINATION_GOAL_CHARACTER_LIMIT?experienceText:'';
-        const goal=this.appendPromptPreferences(request.taskId, request.goal, browserWorkerGoal(this.runtime,request.taskId,request.goal+strategy));
+        const enriched=computerOrVpsWorkerGoal(this.runtime,request.taskId,browserWorkerGoal(this.runtime,request.taskId,request.goal+strategy));
+        const goal=this.appendPromptPreferences(request.taskId, request.goal, enriched);
         const withStrategy=this.fitContinuationRequest(goal===request.goal?request:Object.freeze({...request,goal}));
         if(!strategy)this.experienceSendPolicies.delete(request.taskId);
         this.assertInputActive(withStrategy);
@@ -3039,7 +3040,7 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
       deadline:request.deadline,signal:request.signal};
     const preparedSource=manualCompaction?request.goal:await hooks.prepareCoordinationGoal?.(scope) ?? request.goal;
     const privateDerived=preparedSource!==request.goal || this.runtime.loadCheckpoint(task.taskId,'private-memory:consumption:v1')!==undefined;
-    let prepared=teacherScope?preparedSource:browserWorkerGoal(this.runtime,task.taskId,preparedSource);
+    let prepared=teacherScope?preparedSource:computerOrVpsWorkerGoal(this.runtime,task.taskId,browserWorkerGoal(this.runtime,task.taskId,preparedSource));
     this.assertInputActive(request);
     if(!privateDerived&&experienceText&&prepared.length+experienceText.length<=COORDINATION_GOAL_CHARACTER_LIMIT)prepared+=experienceText;
     else this.experienceSendPolicies.delete(request.taskId);
@@ -6631,7 +6632,7 @@ export class RuntimeApplication implements RuntimeApplicationTransport {
       // These direct desktop commands can enter the existing user-worker dispatch path immediately.
       // The worker still plans with AgentArts and calls the published, policy-checked device tool.
       const browserTurn=this.delegateUserTasks&&!hostOwned&&!manualCompaction&&bindBrowserTurn(this.runtime,taskId);
-      if(this.frontDeskUserTurns&&!browserTurn&&!isDirectNotepadRequest(goal)&&!hostOwned&&!manualCompaction
+      if(this.frontDeskUserTurns&&!browserTurn&&!isDirectNotepadRequest(goal)&&!isDirectComputerOrVpsRequest(goal)&&!hostOwned&&!manualCompaction
         &&this.runtime.loadCheckpoint(taskId,'assistant-turn')===undefined
         &&this.runtime.loadCheckpoint(taskId,'subtask-parent')===undefined
         &&!readUserTaskDelegation(this.runtime,taskId)) {

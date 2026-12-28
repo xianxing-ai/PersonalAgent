@@ -2313,3 +2313,100 @@
     border-color: Highlight;
   }
 }
+
+/* ---------------- Computer Control Engines Card ---------------- */
+.admin .computer-engines-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.admin .ce-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.admin .ce-head h2 { margin: 0 0 4px; }
+.admin .ce-head p { margin: 0; font-size: 12.5px; color: var(--adm-muted); }
+.admin .ce-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.admin .ce-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid var(--adm-border);
+  background: var(--adm-control);
+  color: var(--adm-muted);
+}
+.admin .ce-badge[data-tone="ok"] { background: var(--adm-ok-soft); color: var(--adm-ok); border-color: transparent; }
+.admin .ce-badge[data-tone="warn"] { background: var(--adm-warn-soft); color: var(--adm-warn); border-color: transparent; }
+.admin .ce-badge[data-tone="danger"] { background: var(--adm-danger-soft); color: var(--adm-danger); border-color: transparent; }
+.admin .ce-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+.admin .ce-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--adm-border);
+  background: var(--adm-card-alt);
+}
+.admin .ce-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.admin .ce-card-head strong { font-size: 13.5px; color: var(--adm-text); }
+.admin .ce-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--adm-faint);
+  flex-shrink: 0;
+}
+.admin .ce-dot[data-tone="ok"] { background: var(--adm-ok); box-shadow: 0 0 0 4px var(--adm-ok-soft); }
+.admin .ce-dot[data-tone="warn"] { background: var(--adm-warn); box-shadow: 0 0 0 4px var(--adm-warn-soft); }
+.admin .ce-dot[data-tone="danger"] { background: var(--adm-danger); box-shadow: 0 0 0 4px var(--adm-danger-soft); }
+.admin .ce-meta { margin: 0; font-size: 12px; line-height: 1.5; color: var(--adm-text-2); }
+.admin .ce-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.admin .ce-tags span {
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  background: var(--adm-control);
+  border: 1px solid var(--adm-border);
+  color: var(--adm-muted);
+}
+.admin .ce-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 4px;
+}
+.admin .ce-feedback {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  background: var(--adm-control);
+  border: 1px solid var(--adm-border);
+  color: var(--adm-text-2);
+}

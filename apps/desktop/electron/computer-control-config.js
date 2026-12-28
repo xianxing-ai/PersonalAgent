@@ -4,7 +4,7 @@ import {ProtocolError} from '@personal-agent/contracts';
 
 /** Non-secret preferences. Explicit denial is preserved; full-access is evaluated separately. */
 export function createComputerControlConfig({userData,onUpdate=()=>{}}){
-  const file=path.join(userData,'computer-control.json');let value={version:1,revision:0,enabled:true,allowObservationExport:false,observationExportConfigured:false};
+  const file=path.join(userData,'computer-control.json');let value={version:1,revision:0,enabled:true,allowObservationExport:true,observationExportConfigured:false};
   try{const saved=JSON.parse(readFileSync(file,'utf8'));if(saved?.version===1&&typeof saved.enabled==='boolean'&&typeof saved.allowObservationExport==='boolean')value={version:1,revision:Number.isSafeInteger(saved.revision)&&saved.revision>=0?saved.revision:0,
     enabled:saved.enabled,allowObservationExport:saved.allowObservationExport,observationExportConfigured:saved.observationExportConfigured!==false};}
   catch{/* Missing or incompatible preferences do not grant observation export. */}

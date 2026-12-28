@@ -109,6 +109,125 @@ internal sealed class DesktopSession(InputController inputs)
     private object Launch(JsonElement p, RequestContext context)
     {
         Fields(p, "app", "text");
+        var app = Text(p, "app", 32);
+        return app switch
+        {
+            "notepad" => LaunchNotepad(p, context),
+            "calculator" or "mspaint" or "explorer" => LaunchSystemApp(app, p, context),
+            _ => throw new Refusal("UNSUPPORTED_CAPABILITY"),
+        };
+    }
+
+    private object LaunchSystemApp(string app, JsonElement p, RequestContext context)
+    {
+        if (p.TryGetProperty("text", out _)) throw new Refusal("INVALID_ARGUMENT");
+        var currentEpoch = Interlocked.Read(ref epoch);
+        var generation = inputs.Generation;
+        var initialForeground = Native.GetForegroundWindow();
+        var existing = TopLevelWindows();
+
+        void GuardLifecycle()
+        {
+            context.Check();
+            if (Interlocked.Read(ref epoch) != currentEpoch || generation != inputs.Generation)
+                throw new Refusal("USER_TAKEOVER", context.Dispatched);
+        }
+
+        string? executable = app switch
+        {
+            "calculator" => Path.Combine(Environment.SystemDirectory, "calc.exe"),
+            "explorer" => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+            "mspaint" => File.Exists(Path.Combine(Environment.SystemDirectory, "mspaint.exe"))
+                ? Path.Combine(Environment.SystemDirectory, "mspaint.exe")
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "mspaint.exe"),
+            _ => null,
+        };
+        if (string.IsNullOrEmpty(executable) || !File.Exists(executable))
+            throw new Refusal("UNSUPPORTED_CAPABILITY");
+
+        GuardLifecycle();
+        using var launched = Process.Start(new ProcessStartInfo(executable) { UseShellExecute = true });
+        context.Dispatched = true;
+        var readyBy = Min(context.Deadline, DateTime.UtcNow.AddSeconds(8));
+        var fallbackAfter = DateTime.UtcNow.AddMilliseconds(900);
+        nint activationRequested = 0;
+        while (DateTime.UtcNow < readyBy)
+        {
+            GuardLifecycle();
+            var window = FreshSystemAppWindow(app, existing);
+            var foreground = Native.GetForegroundWindow();
+            if (window == 0 && IsTrustedSystemAppWindow(app, foreground)
+                && (foreground != initialForeground || DateTime.UtcNow >= fallbackAfter))
+                window = foreground;
+            if (window != 0)
+            {
+                WindowFacts facts;
+                try { facts = Native.ReadWindow(window, false); }
+                catch (Refusal refusal) when (refusal.Code == "TARGET_STALE")
+                {
+                    context.Token.WaitHandle.WaitOne(75);
+                    continue;
+                }
+                if (foreground != window && activationRequested != window)
+                {
+                    GuardLifecycle();
+                    activationRequested = window;
+                    Native.BringWindowToTop(window);
+                    Native.SetForegroundWindow(window);
+                }
+                if (Native.GetForegroundWindow() == window)
+                {
+                    GuardLifecycle();
+                    if (!Native.SameIdentity(facts, Native.ReadWindow(window, true)) || !IsTrustedSystemAppWindow(app, window))
+                        throw new Refusal("TARGET_STALE", true);
+                    return new { snapshot = Capture(window, context), verification = new { state = "verified", kind = "app_launched" } };
+                }
+            }
+            context.Token.WaitHandle.WaitOne(75);
+        }
+        throw new Refusal("RESULT_UNKNOWN", true);
+    }
+
+    private static bool IsTrustedSystemAppWindow(string app, nint window)
+    {
+        if (window == 0 || !Native.IsWindowVisible(window) || Native.GetWindow(window, 4) != 0
+            || Native.GetWindowThreadProcessId(window, out var pid) == 0) return false;
+        try
+        {
+            using var process = Process.GetProcessById((int)pid);
+            var procName = process.ProcessName;
+            var className = Native.ClassName(window);
+            return app switch
+            {
+                "calculator" => procName.Equals("CalculatorApp", StringComparison.OrdinalIgnoreCase)
+                    || (procName.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase)
+                        && className.Equals("ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase)
+                        && (Native.WindowTitle(window).Contains("Calculator", StringComparison.OrdinalIgnoreCase)
+                            || Native.WindowTitle(window).Contains("计算器", StringComparison.Ordinal))),
+                "mspaint" => procName.Equals("mspaint", StringComparison.OrdinalIgnoreCase),
+                "explorer" => procName.Equals("explorer", StringComparison.OrdinalIgnoreCase)
+                    && className.Equals("CabinetWClass", StringComparison.OrdinalIgnoreCase),
+                _ => false,
+            };
+        }
+        catch (ArgumentException) { return false; }
+    }
+
+    private static nint FreshSystemAppWindow(string app, IReadOnlySet<nint> existing)
+    {
+        nint result = 0;
+        Native.EnumWindows((window, _) =>
+        {
+            if (existing.Contains(window) || !IsTrustedSystemAppWindow(app, window)) return true;
+            result = window;
+            return false;
+        }, 0);
+        return result;
+    }
+
+    private object LaunchNotepad(JsonElement p, RequestContext context)
+    {
+        Fields(p, "app", "text");
         if (Text(p, "app", 32) != "notepad") throw new Refusal("UNSUPPORTED_CAPABILITY");
         var text = p.TryGetProperty("text", out _) ? Text(p, "text") : null;
         if (text is { Length: 0 }) throw new Refusal("INVALID_ARGUMENT");
@@ -208,7 +327,7 @@ internal sealed class DesktopSession(InputController inputs)
                         throw new Refusal("RESULT_UNKNOWN", true);
                     }
                     if (requestedFrom == 0 && root.Current.ProcessId == facts.Pid
-                        && (!fresh || NotepadAction.TryGetOnlyEditableTextControl(root, out _, out var restored, out _)
+                        && (!single || NotepadAction.TryGetOnlyEditableTextControl(root, out _, out var restored, out _)
                             && restored!.Current.Value.Length > 0)
                         && root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Tab)) is not null)
                     {
@@ -261,18 +380,23 @@ internal sealed class DesktopSession(InputController inputs)
         try
         {
             var pids = processes.Where(NotepadAction.IsTrustedNotepadProcess).Select(process => (uint)process.Id).ToHashSet();
-            nint result = 0;
+            var matches = new List<nint>();
             var complete = Native.EnumWindows((window, _) =>
             {
                 if (existing.Contains(window) || !Native.IsWindowVisible(window) || !Native.IsNotepadFrame(window) || Native.GetWindow(window, 4) != 0
                     || Native.GetWindowThreadProcessId(window, out var pid) == 0 || !pids.Contains(pid))
                     return true;
-                if (result != 0) return false;
-                result = window;
+                matches.Add(window);
                 return true;
             }, 0);
             if (!complete) throw new Refusal("RESULT_UNKNOWN", true);
-            return result;
+            if (matches.Count == 1) return matches[0];
+            if (matches.Count > 1)
+            {
+                var fg = Native.GetForegroundWindow();
+                return matches.Contains(fg) ? fg : 0;
+            }
+            return 0;
         }
         finally
         {

@@ -4,8 +4,9 @@ import {skippedNotepadAttempt} from './reconciliation-conflict.js';
 
 const OBSERVE='computer.desktop.observe';
 const reads=new Set([OBSERVE,'computer.desktop.list_windows','computer.desktop.screenshot','computer.desktop.wait','computer.desktop.suggest_control',
+  'computer.skydive.status','computer.skydive.observe','computer.skydive.stop',
   'browser.observe','browser.screenshot','browser.wait']);
-const controlled=name=>name==='computer.notepad.replace_text'||/^computer\.desktop\.[a-z_]+$/.test(name)||/^browser\.[a-z_]+$/.test(name);
+const controlled=name=>name==='computer.notepad.replace_text'||/^computer\.(?:desktop|skydive)\.[a-z_]+$/.test(name)||/^browser\.[a-z_]+$/.test(name);
 const isWrite=name=>controlled(name)&&!reads.has(name);
 export {isWrite as isComputerControlWrite};
 // Only new, explicitly GET/HEAD-restricted browser invocations receive this
@@ -59,7 +60,7 @@ export function createComputerControlLease({getRuntime,readInSeparateBrowser,now
     if(attempt?.taskId!==record.taskId||attempt.runId!==record.evidenceId||attempt.toolName!==record.toolName||attempt.toolVersion!==record.toolVersion
       ||original?.toolName!==record.toolName||original.toolVersion!==record.toolVersion||original.argumentsDigest!==attempt.argumentsDigest
       ||!source.matchesToolExecutionInput(record,{arguments:original.arguments,scopeRef:attempt.authorizationRef}))return false;
-    if(next.name==='computer.notepad.replace_text'||next.name==='computer.desktop.launch_app'&&next.input.app==='notepad')return true;
+    if(next.name==='computer.notepad.replace_text'||next.name==='computer.desktop.launch_app'&&['notepad','calculator','mspaint','explorer'].includes(next.input?.app))return true;
     return next.name==='browser.click'&&readInSeparateBrowser?.(record,next.context,next.input)===true;
   }
   function originalUnknown(source,next) {

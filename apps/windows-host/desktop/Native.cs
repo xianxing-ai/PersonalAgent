@@ -42,11 +42,17 @@ internal static class Native
     [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
     [DllImport("user32.dll")] internal static extern nint GetAncestor(nint hwnd, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(nint hwnd, StringBuilder name, int length);
-    internal static bool IsNotepadFrame(nint hwnd)
+    internal static string ClassName(nint hwnd)
     {
-        var name = new StringBuilder(32);
-        return GetClassName(hwnd, name, name.Capacity) > 0 && name.ToString().Equals("Notepad", StringComparison.OrdinalIgnoreCase);
+        var name = new StringBuilder(128);
+        return GetClassName(hwnd, name, name.Capacity) > 0 ? name.ToString() : "";
     }
+    internal static string WindowTitle(nint hwnd)
+    {
+        var buffer = new StringBuilder(513);
+        return GetWindowText(hwnd, buffer, buffer.Capacity) > 0 ? buffer.ToString() : "";
+    }
+    internal static bool IsNotepadFrame(nint hwnd) => ClassName(hwnd).Equals("Notepad", StringComparison.OrdinalIgnoreCase);
     [DllImport("user32.dll")] internal static extern nint GetWindow(nint hwnd, uint command);
     [DllImport("user32.dll")] internal static extern nint WindowFromPoint(Point point);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] internal static extern bool GetWindowRect(nint hwnd, out Rect rectangle);

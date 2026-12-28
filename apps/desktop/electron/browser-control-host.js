@@ -986,9 +986,11 @@ function createBrowserSession({userDataPath,isFullAccess=()=>false,authorizePres
         const ref='r'+(index+1);
         previous?.delete(el);
         if(el.getAttribute(attribute)!==ref)el.setAttribute(attribute,ref);
-        const type=el.tagName.toLowerCase(),role=el.getAttribute('role')??(type==='a'?'link':type==='select'?'combobox':type==='button'?'button':['input','textarea'].includes(type)?'textbox':type);
-        const name=(el.getAttribute('aria-label')??el.labels?.[0]?.innerText??el.getAttribute('placeholder')??el.innerText??'').trim().slice(0,200);
-        const displayLabel=(['a','button'].includes(type)?el.innerText:type==='input'&&['button','submit','reset'].includes(el.type)?el.value:'')?.trim().slice(0,200);
+        const type=el.tagName.toLowerCase(),buttonInput=type==='input'&&['button','submit','reset'].includes((el.getAttribute('type')??el.type??'').toLowerCase());
+        const role=el.getAttribute('role')??(type==='a'?'link':type==='select'?'combobox':type==='button'||buttonInput?'button':['input','textarea'].includes(type)?'textbox':type);
+        const buttonValue=buttonInput?el.value:'';
+        const name=(el.getAttribute('aria-label')?.trim()||el.labels?.[0]?.innerText?.trim()||buttonValue?.trim()||el.getAttribute('placeholder')?.trim()||el.innerText?.trim()||el.getAttribute('title')?.trim()||'').slice(0,200);
+        const displayLabel=(['a','button'].includes(type)?el.innerText:buttonValue)?.trim().slice(0,200);
         const box=localView?el.getBoundingClientRect():undefined;
         const media=type==='video'||type==='audio';
         const source=media?(el.currentSrc||el.src||el.querySelector('source[src]')?.src||''):'';
@@ -1034,6 +1036,18 @@ function createBrowserSession({userDataPath,isFullAccess=()=>false,authorizePres
         const roots=[...document.querySelectorAll('h1,address,main h2,article h2,[role="main"] h2'),
           ...document.querySelectorAll('main,article,[role="main"]'),document.body];
         for(const root of roots)if(!root.closest(exclude)&&!append(root))break;
+        const hasVisible=sel=>[...document.querySelectorAll(sel)].some(node=>{
+          const r=node.getBoundingClientRect(),s=getComputedStyle(node);
+          return !node.closest(exclude)&&r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none';
+        });
+        const protectedKinds=[];
+        if(hasVisible('input[type="password"]'))protectedKinds.push('密码框');
+        if(hasVisible('input[type="file"]'))protectedKinds.push('文件选择框');
+        if(hasVisible('iframe[src*="recaptcha" i],iframe[src*="hcaptcha" i],iframe[src*="turnstile" i],iframe[src*="captcha" i],[id*="captcha" i],[class*="captcha" i]'))protectedKinds.push('人机验证');
+        if(protectedKinds.length){
+          const note=`\n[受保护控件提示：本页检测到 ${protectedKinds.join('、')}；请先完成可见普通字段，再提示用户在工作台右侧内置浏览器界面亲自输入密码、选择文件或完成验证，切勿索要密码或尝试绕过验证]`;
+          if(note.length<=textLimit)body=(body.length+note.length<=textLimit?body:body.slice(0,textLimit-note.length))+note;
+        }
       }
       const data={title:document.title.slice(0,300),text:body,controls,truncated};
       return captureNodes?{data,nodes:all.slice(0,limit)}:data;

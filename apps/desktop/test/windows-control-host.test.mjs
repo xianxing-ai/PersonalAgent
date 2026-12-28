@@ -5,7 +5,7 @@ import {mkdir,mkdtemp,rm} from 'node:fs/promises';
 import path from 'node:path';
 import {ProtocolError} from '@personal-agent/contracts';
 import {createRuntimeApplication} from '@personal-agent/runtime/application';
-import {createWindowsDesktopControlHost} from '@personal-agent/windows-client';
+import {createWindowsDesktopControlHost,createWindowsNativeDesktopControlHost} from '@personal-agent/windows-client';
 import {toolArgumentsDigest} from '@personal-agent/tool-gateway';
 import {createDesktopWindowsControlHost} from '../electron/windows-control-host.js';
 import {createToolPresenceHost} from '../electron/tool-presence-host.js';
@@ -511,4 +511,58 @@ test('#732 missed F9 presence stays scoped to that step and allows safe explicit
   checkpoints.set('task-1:windows-desktop-presence-miss:v1',{state:'not_present'});
   assert.equal((await reqAccess.execute({action:'Legacy task step'},context({runId:'run-legacy',deadline}))).state,'not_present');
   await host.close();
+});
+
+test('createDesktopWindowsControlHost accepts calculator launch_app through attempts.record and rejects unknown apps',async t=>{
+  const base=path.resolve('.cache/windows-control-launch-app');await mkdir(base,{recursive:true});
+  const directory=await mkdtemp(path.join(base,'case-')),database=path.join(directory,'runtime.sqlite');
+  let ready=false,calls=0,app,host;
+  const targetRef=randomUUID(),windowRef=randomUUID();
+  const transport={
+    isReady:()=>ready,
+    supports:name=>name==='launch_app',
+    async start(){ready=true;},
+    async stop(){ready=false;},
+    async close(){ready=false;},
+    async request(method,params){
+      calls++;
+      assert.equal(method,'launch_app');assert.equal(params.app,'calculator');
+      return {verification:{state:'verified',kind:'app_launched'},snapshot:{targetRef,windowRef,
+        window:{title:'计算器',processName:'CalculatorApp',bounds:{x:100,y:100,width:320,height:500}},
+        controls:[{ref:randomUUID(),role:'Button',name:'7',patterns:['invoke'],enabled:true,rect:[120,300,60,50]}],
+        truncated:false,expiresAt:new Date(Date.now()+30000).toISOString()}};
+    },
+  };
+  t.after(async()=>{await host?.close();app?.close();await rm(directory,{recursive:true,force:true});});
+  host=createDesktopWindowsControlHost({
+    isFullAccess:()=>true,allowObservationExport:true,
+    createControlHost:opts=>createWindowsNativeDesktopControlHost({...opts,transport}),
+  });
+  app=createRuntimeApplication({path:database,profile:'huawei_ict_agentarts',tools:host.tools,isUserPresent:id=>host.hasPresence(id)});
+  host.bind(app);
+  const deadline=new Date(Date.now()+60000).toISOString();
+  await host.start({deadline,signal:new AbortController().signal});
+  const runtime=app.runtime,task=runtime.submitTask({goal:'Launch calculator',conversationId:'conv-calc',idempotencyKey:randomUUID()});
+  runtime.saveCheckpoint(task.taskId,'application-deadline',deadline);
+  runtime.transitionTask(task.taskId,'planning');runtime.transitionTask(task.taskId,'running');
+  const launchDescriptor=runtime.readToolDescriptors().find(d=>d.name==='computer.desktop.launch_app');
+  const runId=randomUUID(),args={app:'calculator'};
+  const pending=runtime.requestToolApproval(runId,task.taskId,launchDescriptor,deadline,toolArgumentsDigest(args));
+  runtime.respondApproval(runId,'allow_once',pending.revision);runtime.transitionTask(task.taskId,'running');
+  const res=await runtime.send({kind:'request',protocolVersion:'1.0.0',requestId:randomUUID(),taskId:task.taskId,
+    deadline,idempotencyKey:runId,operation:'tool.invoke',
+    payload:{toolName:launchDescriptor.name,toolVersion:launchDescriptor.version,arguments:args,scopeRef:runId}},new AbortController().signal);
+  assert.equal(res.outcome,'ok');
+  assert.equal(res.data.state,'confirmed');
+  assert.equal(res.data.result.state,'verified');
+  assert.equal(res.data.result.snapshot.targetRef,targetRef);
+  const saved=runtime.loadCheckpoint(task.taskId,'windows-desktop-attempt:'+runId);
+  assert.equal(saved?.app,'calculator');
+
+  const callsBeforeBad=calls,badRun=randomUUID();
+  const launchTool=host.tools.find(tool=>tool.descriptor.name==='computer.desktop.launch_app');
+  await assert.rejects(()=>launchTool.execute({app:'powershell'},{taskId:task.taskId,runId:badRun,deadline,signal:new AbortController().signal,
+    authorizationRef:badRun,argumentsDigest:toolArgumentsDigest({app:'powershell'}),scopes:['computer:desktop:control']}),
+    error=>error?.code==='INVALID_ARGUMENT');
+  assert.equal(calls,callsBeforeBad);
 });

@@ -8,6 +8,7 @@
     "postinstall": "node -e \"require('electron/install.js')\"",
     "start": "electron .",
     "browser:prepare": "node scripts/prepare-controlled-chromium.mjs",
+    "deskdive:prepare": "node scripts/prepare-deskdive.mjs",
     "prestart": "node scripts/prepare-native-desktop.mjs",
     "build:windows-host": "node scripts/build-windows-host.mjs",
     "dev:fake": "electron . --fake-runtime",

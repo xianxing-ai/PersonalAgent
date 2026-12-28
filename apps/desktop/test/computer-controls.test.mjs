@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mountComputerControls,mountBrowserConnections} from '../src/app/computer-controls.js';
+import {mkdtempSync,rmSync} from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {mountComputerControls,mountBrowserConnections,mountDesktopEngineControls} from '../src/app/computer-controls.js';
+import {createComputerControlConfig} from '../electron/computer-control-config.js';
 import {authorizationDom} from '../test-support/authorization-dom.mjs';
 
 const status = (extra={}) => ({enabled:true,preferenceRevision:1,observationPreference:false,...extra});
@@ -79,5 +83,81 @@ test('browser connections expose independent readiness and probe the existing ex
   await root.querySelector('[data-probe-extension]').onclick();
   assert.match(root.querySelector('[data-connected]').textContent,/已连通/);
   assert.deepEqual(calls,[{name:'computer.control.probeConnectedBrowser',payload:{}}]);
+  controls.dispose();
+});
+
+test('computer control defaults observation export open in simple mode while honoring explicit opt-out', () => {
+  const ui=preferences(assert.fail);
+  assert.equal(ui.section.querySelector('[data-pro-only]'),null);
+  ui.controls.dispose();
+
+  const dir=mkdtempSync(path.join(os.tmpdir(),'pa-cc-default-'));
+  try {
+    const config=createComputerControlConfig({userData:dir});
+    assert.deepEqual(config.snapshot(),{
+      version:1,revision:0,enabled:true,allowObservationExport:true,observationExportConfigured:false,
+    });
+    const updated=config.configure({enabled:true,allowObservationExport:false});
+    assert.equal(updated.allowObservationExport,false);
+    assert.equal(updated.observationExportConfigured,true);
+    const reloaded=createComputerControlConfig({userData:dir});
+    assert.equal(reloaded.snapshot().allowObservationExport,false);
+    assert.equal(reloaded.snapshot().observationExportConfigured,true);
+  } finally {
+    rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+test('desktop engine controls show native & DeskDive readiness, support prepare, overlay test, stop, and redact errors', async () => {
+  const {root} = authorizationDom();
+  const calls = [];
+  const controls = mountDesktopEngineControls(root, async (name, payload) => {
+    calls.push({name, payload});
+    if (name === 'computer.control.prepareDeskDive') {
+      return {computerControl: status({providerAvailable: true, skydive: {providerAvailable: true, state: 'ready', upstream: {version: '0.4.1'}}})};
+    }
+    if (name === 'computer.control.testDeskDiveOverlay') {
+      return {
+        overlayTest: {ok: true, version: '0.4.1', sessionState: 'ready'},
+        computerControl: status({providerAvailable: true, skydive: {providerAvailable: true, state: 'ready', upstream: {version: '0.4.1'}}}),
+      };
+    }
+    if (name === 'computer.control.stop') {
+      return {computerControl: status({providerAvailable: false, skydive: {providerAvailable: false, state: 'stopped', upstream: {version: '0.4.1'}}})};
+    }
+    throw Error('secret=leak-value');
+  });
+
+  controls.render(status({
+    providerAvailable: true,
+    observationExportAllowed: true,
+    skydive: {providerAvailable: false, state: 'unavailable', reason: '未安装 DeskDive', upstream: {version: '0.4.1'}},
+  }));
+
+  assert.equal(root.querySelector('[data-ce-overall]').textContent, '已就绪');
+  assert.equal(root.querySelector('[data-ce-test-overlay]').disabled, true);
+  assert.equal(root.querySelector('[data-ce-prepare-skydive]').disabled, false);
+
+  await root.querySelector('[data-ce-prepare-skydive]').onclick();
+  assert.match(root.querySelector('[data-ce-skydive-status]').textContent, /DeskDive v0\.4\.1 · 已就绪/);
+  assert.equal(root.querySelector('[data-ce-test-overlay]').disabled, false);
+
+  await root.querySelector('[data-ce-test-overlay]').onclick();
+  assert.match(root.querySelector('[data-ce-feedback]').textContent, /屏幕穿透标注自检通过/);
+
+  await root.querySelector('[data-ce-stop]').onclick();
+  assert.match(root.querySelector('[data-ce-feedback]').textContent, /已停止 Windows 原生桌面、DeskDive 与受控浏览器输入/);
+  assert.equal(root.querySelector('[data-ce-test-overlay]').disabled, true);
+
+  await root.querySelector('[data-ce-prepare-native]').onclick();
+  assert.match(root.querySelector('[data-ce-feedback]').textContent, /凭据已遮蔽/);
+  assert.doesNotMatch(root.querySelector('[data-ce-feedback]').textContent, /leak-value/);
+
+  assert.deepEqual(calls.map(c => c.name), [
+    'computer.control.prepareDeskDive',
+    'computer.control.testDeskDiveOverlay',
+    'computer.control.stop',
+    'computer.control.prepare',
+  ]);
   controls.dispose();
 });
